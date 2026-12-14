@@ -12,6 +12,7 @@
 
   function fmt(type, v) {
     if (v === null || v === undefined || v === '') return '—';
+    if (type !== 'text' && type !== 'date' && !Number.isFinite(Number(v))) return esc(v); // a word in a number column (e.g. "not started") is shown as it is, never as NaN
     switch (type) {
       case 'money': return nf(v, 3);
       case 'pct': return nf(v, 1) + '%';

@@ -13,7 +13,7 @@
     hist: { q: '', reportKey: '', projectId: '', source: '', from: '', to: '', mine: false, inbox: false, offset: 0 }, histData: null,
     catFilter: '', scheds: null, log: { q: '', user: '', action: '', from: '', to: '', offset: 0 }, logData: null, recent: null, sm: null
   };
-  const CAT_ORDER = ['Management', 'Progress & schedule', 'Financial', 'Risk & issues', 'Contractors', 'Handover & closeout', 'Governance'];
+  const CAT_ORDER = ['Management', 'Project management', 'Progress & schedule', 'Financial', 'Risk & issues', 'Contractors', 'Handover & closeout', 'Governance'];
   const LOG_ACTIONS = { 'report-generated': 'Generated', 'report-viewed': 'Opened', 'report-downloaded': 'Downloaded (Excel)', 'report-printed': 'Printed / saved as PDF', 'report-schedule-created': 'Schedule created',
     'report-schedule-changed': 'Schedule changed', 'report-schedule-paused': 'Schedule paused', 'report-schedule-resumed': 'Schedule resumed', 'report-schedule-deleted': 'Schedule deleted' };
   const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];

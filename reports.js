@@ -44,7 +44,8 @@ module.exports = function registerReports(app, d) {
   const allowOf = u => ({
     risks: userCan(u, { data: 'risks' }), issues: userCan(u, { data: 'issues' }), milestones: userCan(u, { data: 'milestones' }),
     invoices: userCan(u, { views: ['invoices'] }), vowd: userCan(u, { views: ['vowd'] }), changes: userCan(u, { views: ['change_requests'] }),
-    certificates: userCan(u, { views: ['certificates'] })
+    certificates: userCan(u, { views: ['certificates'] }),
+    finance: userCan(u, { menus: ['financial'] }) // budget / cost / contract figures in the management and project-manager reports
   });
 
   /* ---------- scope & period ---------- */
@@ -99,6 +100,8 @@ module.exports = function registerReports(app, d) {
       user, today, period, ids: idList, allow, allowUsed, STAGES, SubPerf, crewLineCost, opts: {}, filter: filter || null,
       projects: memo(() => listProjects(idList)),
       events: memo(async () => (filter ? PC.filterEvents(await listEvents(idList), filter.subs, filter) : listEvents(idList)).then(list => list.filter(e => acl.canOn(user, 'events', 'view', e.projectId)))),
+      // progress analysis of the whole scope (planned / actual %, SPI, days ahead / behind, forecast) — worked out once, shared by the blocks that need it
+      analysis: memo(async () => PC.analyse(await c.projects(), await c.events(), { today, from: period.from, to: period.to })),
       risks: memo(() => listRisks(null, idList)),
       issues: memo(() => listIssues(null, idList)),
       milestones: memo(() => listMilestones(null, idList)),

@@ -44,6 +44,17 @@ const OPEN_RISK = r => r.status !== 'Closed';
 const OPEN_ISSUE = x => x.status !== 'Resolved' && x.status !== 'Closed';
 const money = (title, v) => ({ label: title, value: v, type: 'money' });
 
+/* Earned-value maths, shared by the financial report and the management / project-management reports so the figures can never disagree.
+   BAC = approved budget · PV = BAC × planned % · EV = BAC × actual % · AC = recorded actual cost · CPI = EV ÷ AC · SPI = EV ÷ PV · EAC = BAC ÷ CPI. */
+const evmCalc = L => {
+  const BAC = sum(L, p => p.approvedBudget), PV = sum(L, p => p.approvedBudget * p.plannedPct / 100), EV = sum(L, p => p.approvedBudget * p.actualPct / 100), AC = sum(L, p => p.actualCost);
+  const CPI = AC > 0 ? r2(EV / AC) : null, SPI = PV > 0 ? r2(EV / PV) : null, EAC = CPI ? r3(BAC / CPI) : null;
+  return { BAC, PV: r3(PV), EV: r3(EV), AC: r3(AC), CPI, SPI, EAC, VAC: EAC != null ? r3(BAC - EAC) : null, CV: r3(EV - AC), SV: r3(EV - PV) };
+};
+const evmTone = v => (v == null ? undefined : v >= 0.95 ? 'good' : v >= 0.85 ? 'warn' : 'bad');
+const dmy = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '—');
+const omr = v => Math.round(Number(v) || 0).toLocaleString('en-US');
+
 const kpis = (title, items) => ({ kind: 'kpis', title, items });
 const table = (title, columns, rows, o = {}) => ({ kind: 'table', title, columns, rows, totals: o.totals || null, note: o.note || '', empty: o.empty || 'Nothing to show for the selected projects.', pageBreak: !!o.pageBreak });
 const stack = (title, segments, o = {}) => ({ kind: 'stack', title, segments, note: o.note || '' });
@@ -377,12 +388,7 @@ block('progress-by-event', 'Progress & schedule', 'Progress by event', 'Every ev
 block('financial-evm', 'Financial', 'Earned value (EVM) by project', 'Budget, planned value, earned value, actual cost, CPI / SPI and forecast at completion for each project.',
   { menus: ['financial'] }, async c => {
     const P = await c.projects();
-    const calc = L => {
-      const BAC = sum(L, p => p.approvedBudget), PV = sum(L, p => p.approvedBudget * p.plannedPct / 100), EV = sum(L, p => p.approvedBudget * p.actualPct / 100), AC = sum(L, p => p.actualCost);
-      const CPI = AC > 0 ? r2(EV / AC) : null, SPI = PV > 0 ? r2(EV / PV) : null, EAC = CPI ? r3(BAC / CPI) : null;
-      return { BAC, PV: r3(PV), EV: r3(EV), AC: r3(AC), CPI, SPI, EAC, VAC: EAC != null ? r3(BAC - EAC) : null, CV: r3(EV - AC), SV: r3(EV - PV) };
-    };
-    const tone = v => (v == null ? undefined : v >= 0.95 ? 'good' : v >= 0.85 ? 'warn' : 'bad');
+    const calc = evmCalc, tone = evmTone;
     const line = (name, L, extra) => { const m = calc(L); return { project: name, ...extra, bac: m.BAC, pv: m.PV, ev: m.EV, ac: m.AC, committed: sum(L, p => p.committedCost), cpi: cell(m.CPI, tone(m.CPI)), spi: cell(m.SPI, tone(m.SPI)), eac: m.EAC, vac: cell(m.VAC, m.VAC != null && m.VAC < 0 ? 'bad' : undefined) }; };
     const T = calc(P);
     return [
@@ -599,12 +605,253 @@ block('data-quality', 'Governance', 'Data completeness checks', 'Projects missin
   });
 
 /* =========================================================
+   MANAGEMENT SUMMARY BY PROJECT  +  PROJECT MANAGER PACK
+   Two reports built for two readers:
+     · management  — one line per project, exceptions first, no task-level detail (overview → escalations → scorecard → financials)
+     · project mgr — a page per project: snapshot, stages, task watch-list, subcontractors, risks, issues, changes, deliveries, approvals, milestones
+   Cost figures appear only for a login with the Financial menu (c.allow.finance); risks / issues / changes / milestones only where the login
+   may see them — a section that cannot be shown is simply left out, and the stored run is only opened by logins that could have built it.
+   ========================================================= */
+const vt = vTone;
+const spiTone = v => (v == null ? undefined : v >= 0.95 ? 'good' : v >= 0.85 ? 'warn' : 'bad');
+const isCriticalRisk = r => r.severityBand === 'Critical' || r.isCritical;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+const HEALTH_RANK = { Critical: 0, 'At Risk': 1, 'On Track': 2 };
+const DOC_LABEL = { vowd: 'VOWD statement', change_request: 'Change request', certificate: 'Completion certificate' };
+
+block('mgmt-overview', 'Management', 'Management overview', 'Portfolio key figures for management: progress and schedule, forecast completion, health split, budget and cost, exposure and approvals waiting.',
+  { menus: ['overview', 'portfolio', 'health', 'financial'] }, async c => {
+    const P = await c.projects(), an = await c.analysis(), T = an.portfolio, live = P.filter(p => p.status !== 'Completed');
+    const n = s => live.filter(p => p.health === s).length;
+    const items = [
+      { label: 'Projects', value: P.length, type: 'int', sub: `${P.filter(p => p.status === 'Active').length} active · ${P.filter(p => p.status === 'Completed').length} completed` },
+      { label: 'Overall progress', value: T.actual, type: 'pct', sub: T.actual == null ? 'no scheduled tasks yet' : `planned ${T.planned}% · ${T.variance > 0 ? '+' : ''}${T.variance} pts`, tone: vt(T.variance) },
+      { label: 'Schedule performance (SPI)', value: T.spi, type: 'ratio', tone: spiTone(T.spi), sub: `${T.behind} of ${T.measured} measured projects behind plan` },
+      { label: 'Latest forecast completion', value: T.forecastLatest, type: 'date', tone: T.forecastLate ? 'warn' : undefined, sub: T.forecastLate ? `${plural(T.forecastLate, 'project')} forecast late · worst +${T.worstSlip} days` : 'no project forecast late' },
+      { label: 'Health', value: `${n('On Track')} / ${n('At Risk')} / ${n('Critical')}`, type: 'text', sub: 'on track / at risk / critical', tone: n('Critical') ? 'bad' : n('At Risk') ? 'warn' : 'good' }
+    ];
+    if (c.allow.finance) {
+      const m = evmCalc(P), contract = sum(P, p => p.revisedContractValue);
+      items.push(money('Revised contract value', contract), money('Approved budget', m.BAC),
+        { label: 'Actual cost', value: m.AC, type: 'money', sub: m.BAC > 0 ? `${r1(m.AC / m.BAC * 100)}% of budget` : '', tone: m.BAC > 0 && m.AC > m.BAC ? 'bad' : m.BAC > 0 && m.AC / m.BAC > 0.9 ? 'warn' : undefined },
+        { label: 'Cost performance (CPI)', value: m.CPI, type: 'ratio', tone: evmTone(m.CPI), sub: m.CPI == null ? 'no actual cost recorded yet' : m.CPI >= 1 ? 'under budget for the work done' : 'over budget for the work done' });
+    }
+    if (c.allow.risks) { const R = (await c.risks()).filter(OPEN_RISK), k = R.filter(isCriticalRisk).length; items.push({ label: 'Open risks', value: R.length, type: 'int', sub: `${k} critical`, tone: k ? 'bad' : undefined }); }
+    if (c.allow.issues) { const I = (await c.issues()).filter(OPEN_ISSUE), k = I.filter(x => x.isBlocking).length; items.push({ label: 'Open issues', value: I.length, type: 'int', sub: `${k} blocking`, tone: k ? 'warn' : undefined }); }
+    const wait = await c.approvals();
+    if (wait.length || c.allow.vowd || c.allow.changes || c.allow.certificates) { const old = wait.filter(a => a.ageDays != null && a.ageDays > 7).length; items.push({ label: 'Awaiting approval', value: wait.length, type: 'int', sub: `${old} for more than 7 days`, tone: old ? 'warn' : undefined }); }
+    return [kpis('Portfolio at a glance', items)];
+  });
+
+block('mgmt-escalations', 'Management', 'Escalations and decisions required', 'Project by project: what is going wrong and what management is being asked to decide — worked out from the data, worst first.',
+  { menus: ['overview', 'portfolio', 'health', 'financial'] }, async c => {
+    const P = await c.projects(), an = await c.analysis(), by = new Map(an.rows.map(r => [r.id, r])), fin = c.allow.finance, out = [];
+    const R = c.allow.risks ? (await c.risks()).filter(OPEN_RISK) : [], I = c.allow.issues ? (await c.issues()).filter(OPEN_ISSUE) : [], K = c.allow.changes ? await c.crs() : [], A = await c.approvals();
+    for (const p of P) {
+      if (p.status === 'Completed') continue;
+      const r = by.get(p.id) || {}, why = [], ask = [];
+      let sev = p.health === 'Critical' ? 3 : p.health === 'At Risk' ? 1 : 0;
+      const finished = r.actual != null && r.actual >= 100; // all work done: judged on its actual finish, nothing left to recover
+      if (finished) { /* no schedule escalation */ }
+      else if (r.forecastDelay > 0) { why.push(`forecast to finish ${plural(r.forecastDelay, 'day')} late (${dmy(r.forecast)} against ${dmy(r.baseline)})`); ask.push(r.forecastDelay > 30 ? 'approve a recovery plan or a revised completion date' : 'confirm the recovery actions'); sev += r.forecastDelay > 30 ? 3 : 1; }
+      else if (r.svDays != null && r.svDays <= -14) { why.push(`${-r.svDays} days behind plan`); ask.push('confirm the recovery actions'); sev += 1; }
+      if (r.overdue) why.push(`${plural(r.overdue, 'task')} past the planned finish`);
+      if (fin && p.approvedBudget > 0) {
+        if (p.actualCost > p.approvedBudget) { why.push(`cost is ${omr(p.actualCost - p.approvedBudget)} OMR over the approved budget`); ask.push('decide on a budget increase or a scope reduction'); sev += 3; }
+        else if (p.costUtilization > 90) { why.push(`${p.costUtilization}% of the approved budget is used`); sev += 1; }
+        const cpi = evmCalc([p]).CPI;
+        if (cpi != null && cpi < 0.85 && p.actualCost <= p.approvedBudget) { why.push(`cost performance is poor (CPI ${cpi})`); sev += 1; }
+      }
+      const kr = R.filter(x => x.projectId === p.id && isCriticalRisk(x)).length, bi = I.filter(x => x.projectId === p.id && x.isBlocking).length;
+      if (kr) { why.push(`${plural(kr, 'critical risk')} open`); ask.push('review the mitigation'); sev += 2; }
+      if (bi) { why.push(`${plural(bi, 'blocking issue')} open`); ask.push('clear the blockers'); sev += 1; }
+      const cr = K.filter(x => x.projectId === p.id && !x.decision).length;
+      if (cr) ask.push(`decide on ${plural(cr, 'open change request')}`);
+      const aw = A.filter(a => a.projectId === p.id && a.ageDays != null && a.ageDays > 7).length;
+      if (aw) { why.push(`${plural(aw, 'document')} waiting for approval for over 7 days`); ask.push('release the pending approvals'); }
+      if (!why.length && !ask.length && sev > 0) why.push(`rated ${p.health} on the dashboard health rule (see the project scorecard)`);
+      if (!why.length && !ask.length) continue;
+      const text = `${p.name}${p.projectManager ? ` (PM ${p.projectManager})` : ''} — ${p.health}${why.length ? ': ' + why.join('; ') : ''}.${ask.length ? ' Decision needed: ' + ask.join('; ') + '.' : ''}`;
+      out.push({ sev, name: p.name, tone: sev >= 3 ? 'bad' : 'warn', text });
+    }
+    out.sort((a, b) => b.sev - a.sev || a.name.localeCompare(b.name));
+    const shown = out.slice(0, 15).map(({ tone, text }) => ({ tone, text }));
+    if (out.length > 15) shown.push({ tone: 'info', text: `${out.length - 15} more project${out.length - 15 === 1 ? '' : 's'} have lesser exceptions — see the project scorecard.` });
+    if (!shown.length) shown.push({ tone: 'good', text: 'No exceptions: every active project is within tolerance on schedule, cost, risk and approvals.' });
+    return [bullets('Escalations and decisions required', shown)];
+  });
+
+block('project-scorecard', 'Management', 'Project scorecard (one line per project)', 'Every project on one line: health, progress against plan, SPI, days ahead / behind, forecast finish and exposure.',
+  { menus: ['overview', 'portfolio', 'health', 'progress'] }, async c => {
+    const P = await c.projects(), an = await c.analysis(), T = an.portfolio, by = new Map(an.rows.map(r => [r.id, r]));
+    const R = c.allow.risks ? (await c.risks()).filter(OPEN_RISK) : null, I = c.allow.issues ? (await c.issues()).filter(OPEN_ISSUE) : null;
+    const oneBu = new Set(P.map(p => p.businessUnit || '')).size < 2;
+    const rows = [...P].sort((a, b) => (HEALTH_RANK[a.health] ?? 3) - (HEALTH_RANK[b.health] ?? 3) || a.name.localeCompare(b.name)).map(p => {
+      const r = by.get(p.id) || {}, row = {
+        project: p.name, bu: p.businessUnit || '—', pm: p.projectManager || '—', health: cell(p.status === 'Completed' ? 'Completed' : p.health, p.status === 'Completed' ? 'muted' : HEALTH_TONE[p.health]),
+        planned: r.planned, actual: r.actual, variance: r.variance == null ? null : cell(r.variance, vt(r.variance)), spi: r.spi == null ? null : cell(r.spi, spiTone(r.spi)),
+        sv: r.svDays == null ? cell('not started', 'muted') : cell(r.svDays, svTone(r.svDays)), baseline: r.baseline, forecast: r.forecast, delay: r.forecastDelay == null ? null : cell(r.forecastDelay, r.forecastDelay > 0 ? 'bad' : r.forecastDelay < 0 ? 'good' : undefined),
+        overdue: cell(r.overdue || 0, r.overdue ? 'warn' : undefined) };
+      if (R) { const k = R.filter(x => x.projectId === p.id && isCriticalRisk(x)).length; row.risks = cell(k, k ? 'bad' : undefined); }
+      if (I) { const k = I.filter(x => x.projectId === p.id && x.isBlocking).length; row.issues = cell(k, k ? 'warn' : undefined); }
+      return row;
+    });
+    const cols = [col('project', 'Project'), ...(oneBu ? [] : [col('bu', 'Business unit')]), col('pm', 'Project manager'), col('health', 'Health', 'text', 'center'), col('planned', 'Planned %', 'pct'), col('actual', 'Actual %', 'pct'), col('variance', 'Variance (pts)', 'num1'),
+      col('spi', 'SPI', 'ratio'), col('sv', 'Days ahead / behind', 'int'), col('forecast', 'Forecast finish', 'date'), col('delay', 'Delay vs plan (days)', 'int'), col('overdue', 'Overdue tasks', 'int'),
+      ...(R ? [col('risks', 'Critical risks', 'int')] : []), ...(I ? [col('issues', 'Blocking issues', 'int')] : [])];
+    const totals = P.length > 1 ? { project: 'Portfolio', planned: T.planned, actual: T.actual, variance: T.variance, spi: T.spi, sv: T.svDays, forecast: T.forecastLatest, delay: T.worstSlip || null, overdue: T.overdue,
+      ...(R ? { risks: sum(rows, r => r.risks.v) } : {}), ...(I ? { issues: sum(rows, r => r.issues.v) } : {}) } : null;
+    return [table('Project scorecard', cols, rows, { totals, empty: 'No projects.', pageBreak: false,
+      note: 'Projects are listed worst health first. Health follows the dashboard rule (progress behind plan, cost over 90% / 100% of budget, critical risks, open issues, delay). Planned / actual % and SPI follow the Project Progress page method (tasks weighted by planned duration); days ahead (+) / behind (−) and the forecast finish are earned-schedule figures, and the delay is the forecast finish against the planned finish. The portfolio row averages the projects, shows the latest forecast finish and the worst forecast delay.' })];
+  });
+
+block('project-financials', 'Management', 'Project financial position', 'Contract value with approved variations, budget, committed and actual cost, cost used, CPI, forecast at completion and invoiced to date — one line per project.',
+  { menus: ['financial'] }, async c => {
+    const P = await c.projects(), inv = c.allow.invoices ? await c.invoices() : null;
+    const invoiced = L => sum((inv || []).filter(i => L.some(p => p.id === i.project_id) && (i.status === 'Issued' || i.status === 'Paid')), i => i.grand_total);
+    const line = (name, L) => {
+      const m = evmCalc(L), row = { project: name, contract: sum(L, p => p.contractValue), variations: sum(L, p => p.approvedChangeCost), revised: sum(L, p => p.revisedContractValue), budget: m.BAC, committed: sum(L, p => p.committedCost), actual: m.AC,
+        used: m.BAC > 0 ? cell(r1(m.AC / m.BAC * 100), m.AC > m.BAC ? 'bad' : m.AC / m.BAC > 0.9 ? 'warn' : undefined) : null, cpi: cell(m.CPI, evmTone(m.CPI)), eac: m.EAC, vac: cell(m.VAC, m.VAC != null && m.VAC < 0 ? 'bad' : undefined) };
+      if (inv) row.invoiced = r3(invoiced(L));
+      return row;
+    };
+    const cols = [col('project', 'Project'), col('contract', 'Contract value (OMR)', 'money'), col('variations', 'Approved variations (OMR)', 'money'), col('revised', 'Revised contract (OMR)', 'money'), col('budget', 'Approved budget (OMR)', 'money'),
+      col('committed', 'Committed (OMR)', 'money'), col('actual', 'Actual cost (OMR)', 'money'), col('used', 'Budget used %', 'pct'), col('cpi', 'CPI', 'ratio'), col('eac', 'Forecast at completion (OMR)', 'money'), col('vac', 'Forecast variance (OMR)', 'money'),
+      ...(inv ? [col('invoiced', 'Invoiced (OMR)', 'money')] : [])];
+    return [table('Project financial position', cols, [...P].sort((a, b) => a.name.localeCompare(b.name)).map(p => line(p.name, [p])),
+      { totals: P.length > 1 ? line('Portfolio', P) : null, empty: 'No projects.',
+        note: 'All amounts in OMR. Revised contract = contract value + approved change-request cost impact. Actual cost = consumed materials + crew actual quantities. CPI = earned value ÷ actual cost (shows "—" until actual cost is recorded; 0.95+ green, 0.85+ amber, below red). Forecast at completion = budget ÷ CPI; a negative forecast variance means a forecast overspend.' + (inv ? ' Invoiced = invoices issued or paid, including VAT.' : '') })];
+  });
+
+/* ---------- Project manager pack: a page (a group of sections) per project ---------- */
+block('pm-project-pack', 'Project management', 'Project manager pack (a page per project)', 'For each project: snapshot, stage progress, task watch-list, subcontractors, risks, issues, change requests, overdue deliveries, approvals and milestones. (Up to 12 projects.)',
+  { menus: ['progress', 'gantt'] }, async c => {
+    const all = [...(await c.projects())].sort((a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true })), P = all.slice(0, 12), E = await c.events(), an = await c.analysis(), subs = await subsByEvent(c), today = c.today, fin = c.allow.finance, out = [];
+    const by = new Map(an.rows.map(r => [r.id, r]));
+    const R = c.allow.risks ? (await c.risks()).filter(OPEN_RISK) : null, I = c.allow.issues ? (await c.issues()).filter(OPEN_ISSUE) : null, M = c.allow.milestones ? await c.milestones() : null, K = c.allow.changes ? await c.crs() : null;
+    const A = await c.approvals(), { materials } = await c.costLines(), aopts = { today, from: c.period.from, to: c.period.to };
+    const mine = (arr, p) => arr.filter(x => x.projectId === p.id), openCr = (p) => (K ? mine(K, p).filter(x => !x.decision) : []);
+
+    if (all.length > P.length) out.push(text('Projects not shown', `This pack shows the first ${P.length} of ${all.length} projects. Narrow the selection (business unit, project or status) to see the others.`));
+    if (P.length > 1) {
+      out.push(table('Projects in this pack', [col('project', 'Project'), col('pm', 'Project manager'), col('health', 'Health', 'text', 'center'), col('actual', 'Actual %', 'pct'), col('planned', 'Planned %', 'pct'), col('spi', 'SPI', 'ratio'), col('sv', 'Days ahead (+) / behind (−)', 'int'),
+        col('forecast', 'Forecast finish', 'date'), col('overdue', 'Overdue tasks', 'int'), ...(R ? [col('risks', 'Open risks', 'int')] : []), ...(I ? [col('issues', 'Open issues', 'int')] : []), ...(K ? [col('crs', 'Open change requests', 'int')] : [])],
+        P.map(p => { const r = by.get(p.id) || {}; return { project: `${p.code} ${p.name}`, pm: p.projectManager || '—', health: cell(p.status === 'Completed' ? 'Completed' : p.health, p.status === 'Completed' ? 'muted' : HEALTH_TONE[p.health]), actual: r.actual, planned: r.planned,
+          spi: r.spi == null ? null : cell(r.spi, spiTone(r.spi)), sv: r.svDays == null ? cell('not started', 'muted') : cell(r.svDays, svTone(r.svDays)), forecast: r.forecast, overdue: cell(r.overdue || 0, r.overdue ? 'warn' : undefined),
+          risks: R ? mine(R, p).length : 0, issues: I ? mine(I, p).length : 0, crs: openCr(p).length }; }), { empty: 'No projects.' }));
+    }
+
+    P.forEach((p, i) => {
+      const code = p.code, ev = E.filter(e => e.projectId === p.id), r = by.get(p.id) || {}, ts = s => `${code} · ${s}`;
+      const late = ev.filter(e => !DONE_EVENT(e) && e.plannedEnd && e.plannedEnd < today).map(e => ({ e, d: diff(e.plannedEnd, today) })).sort((a, b) => b.d - a.d);
+      const soon = ev.filter(e => !DONE_EVENT(e) && e.plannedEnd && e.plannedEnd >= today && e.plannedEnd <= plus(today, 14)).sort((a, b) => a.plannedEnd.localeCompare(b.plannedEnd));
+
+      /* 1. snapshot */
+      const items = [
+        { label: 'Health', value: p.status === 'Completed' ? 'Completed' : p.health, type: 'text', tone: p.status === 'Completed' ? 'muted' : HEALTH_TONE[p.health], sub: [p.status, p.businessUnit].filter(Boolean).join(' · ') },
+        { label: 'Actual progress', value: r.actual, type: 'pct', sub: r.planned == null ? 'no scheduled tasks' : `planned ${r.planned}% · ${r.variance > 0 ? '+' : ''}${r.variance} pts`, tone: vt(r.variance) },
+        { label: 'Schedule performance (SPI)', value: r.spi, type: 'ratio', tone: spiTone(r.spi), sub: r.svDays == null ? '' : `${Math.abs(r.svDays)} days ${r.svDays >= 0 ? 'ahead of' : 'behind'} plan` },
+        { label: r.actual >= 100 ? 'Actual finish' : 'Forecast finish', value: r.forecast, type: 'date', sub: `planned ${dmy(r.baseline || p.endDate)}${r.forecastDelay > 0 ? ` · +${r.forecastDelay} days` : ''}`, tone: r.forecastDelay > 0 ? 'bad' : undefined },
+        { label: 'Tasks completed', value: `${r.done || 0} / ${r.tasks || 0}`, type: 'text', sub: `${late.length} overdue · ${soon.length} due in 14 days`, tone: late.length ? 'warn' : undefined },
+        { label: `Finished ${c.period.label}`, value: r.finishedInPeriod || 0, type: 'int', sub: r.dueInPeriod ? `${r.dueDone} of ${r.dueInPeriod} due in the period` : 'none were due' }
+      ];
+      if (fin) {
+        const m = evmCalc([p]);
+        items.push(money('Approved budget', m.BAC), { label: 'Actual cost', value: m.AC, type: 'money', sub: `${m.BAC > 0 ? r1(m.AC / m.BAC * 100) : 0}% of budget · committed ${omr(p.committedCost)}`, tone: m.BAC > 0 && m.AC > m.BAC ? 'bad' : m.BAC > 0 && m.AC / m.BAC > 0.9 ? 'warn' : undefined },
+          { label: 'Cost performance (CPI)', value: m.CPI, type: 'ratio', tone: evmTone(m.CPI), sub: m.EAC == null ? 'no actual cost yet' : `forecast ${omr(m.EAC)} OMR` });
+      }
+      items.push({ label: 'Project manager', value: p.projectManager || '—', type: 'text', sub: p.contractor ? `contractor ${p.contractor}` : '' }, { label: 'Duration', value: `${dmy(p.startDate)} – ${dmy(p.endDate)}`, type: 'text', sub: p.governorate || '' });
+      const head = kpis(`${p.code} — ${p.name}`, items); head.pageBreak = i > 0 || P.length > 1 || all.length > P.length; out.push(head);
+      const flat = (s, n) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n).replace(/\s\S*$/, '') + ' …' : t; };
+      const brief = [p.objective && `Objective: ${flat(p.objective, 500)}`, p.scope && `Scope: ${flat(p.scope, 700)}`].filter(Boolean).join('  ');
+      if (brief) out.push(text(ts('Objective and scope'), brief));
+
+      /* 2. stages */
+      const stages = PC.workPackages(PC.analyse([p], ev, aopts), c.STAGES).map(s => ({ stage: s.stage, tasks: s.tasks, done: s.done, doing: ev.filter(e => e.stage === s.stage && e.status === 'In Progress').length, overdue: cell(s.overdue, s.overdue ? 'warn' : undefined), planned: s.planned, actual: s.actual }));
+      out.push(table(ts('Stage progress'), [col('stage', 'Stage'), col('tasks', 'Tasks', 'int'), col('done', 'Completed', 'int'), col('doing', 'In progress', 'int'), col('overdue', 'Overdue', 'int'), col('planned', 'Planned %', 'pct'), col('actual', 'Actual %', 'pct')], stages, { empty: 'No tasks have been planned for this project.' }));
+
+      /* 3. task watch-list */
+      const subText = e => { const s = subs.get(e.id); return s && s.size ? [...s.values()].join(', ') : '—'; };
+      const watch = [...late.slice(0, 12).map(x => ({ e: x.e, d: x.d, kind: cell('Overdue', x.d > 30 ? 'bad' : 'warn'), days: cell(x.d, x.d > 30 ? 'bad' : 'warn') })),
+        ...soon.slice(0, 10).map(e => ({ e, d: diff(today, e.plannedEnd), kind: cell('Due soon', 'info'), days: cell(diff(today, e.plannedEnd), diff(today, e.plannedEnd) <= 3 ? 'warn' : undefined) }))];
+      out.push(table(ts('Task watch-list'), [col('kind', 'Watch', 'text', 'center'), col('task', 'Task'), col('stage', 'Stage'), col('end', 'Planned finish', 'date'), col('days', 'Days late / left', 'int'), col('status', 'Status'), col('progress', 'Progress %', 'pct'), col('sub', 'Subcontractor'), col('who', 'Assigned to')],
+        watch.map(w => ({ kind: w.kind, task: w.e.eventName, stage: w.e.stage, end: w.e.plannedEnd, days: w.days, status: w.e.status, progress: w.e.progressPct || 0, sub: subText(w.e), who: w.e.assignedTo || '—' })),
+        { empty: 'No task is overdue and nothing is due in the next 14 days.', note: [late.length > 12 && `Showing the 12 most overdue of ${late.length}.`, soon.length > 10 && `Showing the 10 soonest of ${soon.length} due in the next 14 days.`].filter(Boolean).join(' ') }));
+
+      /* 4. subcontractors on this project */
+      const groups = new Map();
+      ev.forEach(e => { const s = subs.get(e.id); if (s && s.size) s.forEach((name, id) => { if (!groups.has(id)) groups.set(id, { id, name, events: [] }); groups.get(id).events.push(e); }); else { if (!groups.has(0)) groups.set(0, { id: 0, name: NO_SUB, events: [] }); groups.get(0).events.push(e); } });
+      const gl = [...groups.values()];
+      if (gl.some(g => g.id !== 0)) {
+        const key = g => 'sub:' + g.id;
+        const sa = PC.analyse(gl.map(g => ({ id: key(g), code: '', name: g.name, businessUnit: '', status: '', endDate: null, approvedBudget: 0 })), gl.flatMap(g => g.events.map(e => ({ ...e, projectId: key(g) }))), aopts);
+        const sr = new Map(sa.rows.map(x => [x.id, x]));
+        const rows = gl.map(g => { const x = sr.get(key(g)); return { _none: g.id === 0, name: g.name, events: x.tasks, done: x.done, overdue: cell(x.overdue, x.overdue ? 'warn' : undefined), planned: x.planned, actual: x.actual, variance: x.variance == null ? null : cell(x.variance, vt(x.variance)),
+          spi: x.spi == null ? null : cell(x.spi, spiTone(x.spi)), sv: x.svDays == null ? cell('not started', 'muted') : cell(x.svDays, svTone(x.svDays)), forecast: x.forecast }; })
+          .sort((a, b) => a._none - b._none || ((a.variance ? a.variance.v : 999) - (b.variance ? b.variance.v : 999)) || a.name.localeCompare(b.name)).map(({ _none, ...x }) => x);
+        out.push(table(ts('Subcontractor progress'), [col('name', 'Subcontractor'), col('events', 'Events', 'int'), col('done', 'Completed', 'int'), col('overdue', 'Overdue', 'int'), col('planned', 'Planned %', 'pct'), col('actual', 'Actual %', 'pct'), col('variance', 'Variance (pts)', 'num1'),
+          col('spi', 'SPI', 'ratio'), col('sv', 'Days ahead (+) / behind (−)', 'int'), col('forecast', 'Forecast finish', 'date')], rows, { note: 'A subcontractor is linked to an event through the crew / labour lines of that event.' }));
+      }
+
+      /* 5. risks, issues, change requests — a table appears only when it has rows; the empty ones are summarised in one line */
+      const opt = [];
+      if (R) {
+        const L = mine(R, p).sort((a, b) => b.inherentScore - a.inherentScore);
+        opt.push(table(ts('Open risks'), [col('title', 'Risk'), col('category', 'Category'), col('owner', 'Owner'), col('score', 'Score', 'int'), col('residual', 'Residual', 'int'), col('status', 'Status'), col('target', 'Mitigation target', 'date')],
+          L.slice(0, 8).map(x => ({ title: x.title, category: x.category, owner: x.owner || '—', score: cell(x.inherentScore, BAND_TONE[x.severityBand], x.severityBand), residual: x.residualScore, status: x.status, target: x.mitigationTarget ? cell(x.mitigationTarget, x.mitigationTarget < today ? 'warn' : undefined) : null })),
+          { empty: 'No open risks on the register.', note: L.length > 8 ? `Showing the 8 highest of ${L.length} open risks.` : '' }));
+      }
+      if (I) {
+        const rank = { Critical: 0, High: 1, Medium: 2, Low: 3 }, age = x => (x.raisedDate ? diff(day(x.raisedDate), today) : null);
+        const L = mine(I, p).sort((a, b) => (b.isBlocking - a.isBlocking) || (rank[a.priority] - rank[b.priority]) || ((age(b) || 0) - (age(a) || 0)));
+        opt.push(table(ts('Open issues'), [col('title', 'Issue'), col('priority', 'Priority'), col('who', 'Assigned to'), col('status', 'Status'), col('raised', 'Raised', 'date'), col('target', 'Target', 'date'), col('age', 'Age (days)', 'int'), col('blocking', 'Blocking', 'text', 'center')],
+          L.slice(0, 8).map(x => ({ title: x.title, priority: cell(x.priority, PRIORITY_TONE[x.priority]), who: x.assignedTo || '—', status: x.status, raised: x.raisedDate, target: x.targetResolutionDate ? cell(x.targetResolutionDate, x.isOverdue ? 'warn' : undefined) : null, age: age(x), blocking: x.isBlocking ? cell('BLOCKING', 'bad') : '' })),
+          { empty: 'No open issues.', note: L.length > 8 ? `Showing 8 of ${L.length} open issues (blocking first, then priority, then oldest).` : '' }));
+      }
+      if (K) {
+        const L = openCr(p).sort((a, b) => (a.dateSubmitted || '').localeCompare(b.dateSubmitted || ''));
+        opt.push(table(ts('Change requests awaiting a decision'), [col('code', 'Reference'), col('type', 'Type'), col('source', 'Raised by'), col('submitted', 'Submitted', 'date'), col('age', 'Age (days)', 'int'), col('stage', 'Stage'), ...(fin ? [col('cost', 'Cost impact (OMR)', 'money')] : [])],
+          L.slice(0, 8).map(k => { const a = k.dateSubmitted ? diff(day(k.dateSubmitted), today) : null; return { code: k.crCode, type: k.crType, source: k.crSource, submitted: k.dateSubmitted, age: a == null ? null : cell(a, a > 30 ? 'warn' : undefined), stage: k.analysisCount > 0 ? 'Awaiting decision' : 'Awaiting analysis', cost: k.costImpact }; }),
+          { empty: 'Every change request has a decision.', note: L.length > 8 ? `Showing the 8 oldest of ${L.length}.` : '' }));
+      }
+
+      /* 6. supply, approvals, milestones */
+      const lateM = materials.filter(m => m.project_id === p.id && m.delivery_date && m.delivery_date < today && m.status === 'Ordered').sort((a, b) => a.delivery_date.localeCompare(b.delivery_date));
+      opt.push(table(ts('Overdue material deliveries'), [col('material', 'Material'), col('supplier', 'Supplier'), col('stage', 'Stage'), col('due', 'Delivery date', 'date'), col('days', 'Days late', 'int')],
+        lateM.slice(0, 8).map(m => ({ material: m.material_name, supplier: m.supplier || '—', stage: m.stage, due: m.delivery_date, days: cell(diff(m.delivery_date, today), 'bad') })), { empty: 'No delivery is overdue.', note: lateM.length > 8 ? `Showing the 8 longest overdue of ${lateM.length}.` : '' }));
+      const aw = mine(A, p);
+      if (aw.length || c.allow.vowd || c.allow.changes || c.allow.certificates) {
+        opt.push(table(ts('Documents awaiting approval'), [col('type', 'Document'), col('ref', 'Reference'), col('who', 'With'), col('role', 'Role'), col('since', 'Submitted', 'date'), col('age', 'Waiting (days)', 'int')],
+          aw.slice(0, 8).map(a => ({ type: DOC_LABEL[a.type], ref: a.ref, who: a.approver || '—', role: a.role || '—', since: a.submittedDay, age: a.ageDays == null ? null : cell(a.ageDays, a.ageDays > 14 ? 'bad' : a.ageDays > 7 ? 'warn' : undefined) })), { empty: 'Nothing is waiting for approval.' }));
+      }
+      if (M) {
+        const L = mine(M, p).sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+        opt.push(table(ts('Milestones'), [col('milestone', 'Milestone'), col('due', 'Due', 'date'), col('days', 'Days to go', 'int'), col('status', 'Status', 'text', 'center')],
+          L.slice(0, 10).map(m => { const d = m.dueDate ? diff(today, m.dueDate) : null; return { milestone: m.milestone, due: m.dueDate, days: d == null ? null : cell(d, d < 0 && m.status !== 'On Track' ? 'bad' : d < 0 ? 'warn' : undefined), status: cell(m.status, { 'On Track': 'good', 'At Risk': 'warn', Delayed: 'bad' }[m.status]) }; }),
+          { empty: 'No milestones have been entered.', note: L.length > 10 ? `Showing the first 10 of ${L.length}, by due date.` : '' }));
+      }
+      opt.filter(t => t.rows.length).forEach(t => out.push(t));
+      const none = opt.filter(t => !t.rows.length).map(t => t.title.slice(ts('').length));
+      if (none.length) out.push(text(ts('Nothing to report'), `No entries recorded under: ${none.join(', ')}.`));
+    });
+    return out;
+  });
+
+/* =========================================================
    CATALOGUE — the standard reports
    `blocks` entries are a key or [key, options]. `optional` blocks are extras the person can switch on.
    `menus`: anyone who can open one of these pages may run the report (the same menus the administrator already
    switches on / off per login — so Executive, PMO, PM and Finance roles need no separate setup).
    ========================================================= */
 const REPORTS = [
+  { key: 'management-summary', category: 'Management', icon: 'bi-speedometer2', title: 'Management summary by project', tag: 'Management',
+    description: 'One line per project for management: health, progress against plan, forecast finish, budget and cost, top risks — with the escalations and decisions required, worst first.',
+    menus: ['overview', 'portfolio', 'health', 'progress'], layout: 'board', period: 'last-month', audience: 'Executive · Management · PMO',
+    blocks: ['mgmt-overview', 'mgmt-escalations', 'project-scorecard', 'project-financials', ['risk-register', { top: 5 }]] },
+  { key: 'pm-project-report', category: 'Project management', icon: 'bi-journal-check', title: 'Project manager report — detailed by project', tag: 'Project manager',
+    description: 'A section for every project: snapshot, stage progress, overdue and upcoming tasks, subcontractor progress, risks, issues, change requests, deliveries, approvals and milestones.',
+    menus: ['progress', 'gantt'], layout: 'standard', period: 'last-month', audience: 'Project managers · PMO',
+    blocks: ['pm-project-pack'] },
   { key: 'executive', category: 'Management', icon: 'bi-bank', title: 'Executive portfolio summary', tag: 'Board pack',
     description: 'One board-ready pack: key figures, attention points, business-unit roll-up, project health, top risks and milestones.',
     menus: ['overview', 'portfolio', 'health'], layout: 'board', period: 'last-month', audience: 'Executive · PMO',
