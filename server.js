@@ -3066,18 +3066,18 @@ function vowdLbCarryForward(previous) {
   };
 }
 // "Less: Previously Certified" (Cumulative column) is auto-filled with this same statement's
-// own Last Billed column Net Due, so that the Cumulative Net Due works out to only the
-// incremental amount due this period. The user may override it (cumPreviouslyCertifiedManual);
-// an overridden figure is kept as entered, otherwise it is recalculated on every save.
+// own Last Billed column Sub Total (A) - the gross value already billed and certified, VAT and
+// advance included - so that the Cumulative Net Due works out to only the incremental amount due
+// this period. The user may override it (cumPreviouslyCertifiedManual); an overridden figure is
+// kept as entered, otherwise it is recalculated on every save.
 // Rounded step by step exactly like vowdTotals (VAT to 3 decimals first), so the auto figure
-// always equals the Last Billed Net Due shown on screen and in the print.
-function vowdLbNetDue(b) {
+// always equals the Last Billed Sub Total (A) shown on screen and in the print.
+function vowdLbSubtotalA(b) {
   const num = (v) => Number(v) || 0;
   const vowdTotal = num(b.lbWorkDone) + num(b.lbVariations) + num(b.lbMaterialsAtSite);
   const vat = +(vowdTotal * (num(b.vatPct) || 0) / 100).toFixed(3);
   const subtotalA = +(vowdTotal + vat + num(b.lbAdvancePaid)).toFixed(3);
-  const subtotalB = +(num(b.lbAdvanceRecovered) + num(b.lbRetentionDeduction) + num(b.lbPreviouslyCertified) + num(b.lbOtherDeductions)).toFixed(3);
-  return +(subtotalA - subtotalB).toFixed(3);
+  return subtotalA;
 }
 
 // Cumulative Value of Work Done + Variations may not go above the Revised Contract Value (awarded + variation order).
@@ -3097,7 +3097,7 @@ function vowdWriteFields(b, existing, previous) {
   const previouslyCertifiedManual = b.cumPreviouslyCertifiedManual !== undefined
     ? !!b.cumPreviouslyCertifiedManual : !!existing?.cum_previously_certified_manual;
   const cumPreviouslyCertified = !previouslyCertifiedManual
-    ? vowdLbNetDue({ ...lb, vatPct: num(b.vatPct) || 5 })
+    ? vowdLbSubtotalA({ ...lb, vatPct: num(b.vatPct) || 5 })
     : (b.cumPreviouslyCertified !== undefined ? num(b.cumPreviouslyCertified) : num(existing?.cum_previously_certified));
   return {
     status,

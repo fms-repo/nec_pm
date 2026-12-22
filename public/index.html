@@ -8430,7 +8430,7 @@ function startNewVowd(){
 }
 
 // Last Billed column is always locked (see vowdLbCarryForwardClient). Cumulative
-// "Previously Certified" is auto-filled with this statement's own Last Billed Net Due and
+// "Previously Certified" is auto-filled with this statement's own Last Billed Sub Total (A) and
 // follows it live — until the user types their own figure, which is then kept (and saved)
 // as entered; "Reset to auto" goes back to the calculated value.
 function vowdRowHTML(label, field, hint){
@@ -8673,19 +8673,19 @@ function renderVowdBuilder(){
 function updateVowdComputedCells(){
   const d = vowdDraft;
   const lb = vowdSideTotals(d, 'lb');
-  // Cumulative "Previously Certified" defaults to this statement's own Last Billed Net Due.
+  // Cumulative "Previously Certified" defaults to this statement's own Last Billed Sub Total (A).
   // Set it before the Cumulative totals so Sub Total (B)/Net Due (cum) reflect it — a
   // user-entered figure (manual) is left exactly as typed.
   const prevCertInput = document.getElementById('v_cum_PreviouslyCertified_input');
   if(!d.cumPreviouslyCertifiedManual){
-    d.cumPreviouslyCertified = lb.netDue;
+    d.cumPreviouslyCertified = lb.subtotalA;
     if(prevCertInput) prevCertInput.value = d.cumPreviouslyCertified;
   }
   const prevCertHint = document.getElementById('v_cum_PreviouslyCertified_hint');
   if(prevCertHint){
     prevCertHint.innerHTML = d.cumPreviouslyCertifiedManual
-      ? `<i class="bi bi-pencil"></i> Adjusted manually · auto value ${fmtOMR3(lb.netDue)} · <a href="#" class="vowd-prevcert-reset">Reset to auto</a>`
-      : `Auto: Last Billed Net Due · editable`;
+      ? `<i class="bi bi-pencil"></i> Adjusted manually · auto value ${fmtOMR3(lb.subtotalA)} · <a href="#" class="vowd-prevcert-reset">Reset to auto</a>`
+      : `Auto: Last Billed Sub Total (A) · editable`;
   }
   const cum = vowdSideTotals(d, 'cum');
   const set = (id, v)=>{ const el = document.getElementById(id); if(el) el.textContent = fmtOMR3(v); };
