@@ -29,3 +29,9 @@
 .pg-warn{background:var(--amber-bg);color:#8A5A00;border-radius:10px;padding:9px 14px;font-size:.78rem;margin-bottom:12px;display:flex;gap:8px;align-items:flex-start;}
 .pg-clear{font-size:.74rem;font-weight:700;color:var(--teal-dark);text-decoration:none;align-self:center;white-space:nowrap;} .pg-clear:hover{text-decoration:underline;}
 .pg-filt{background:var(--teal-light);color:var(--teal-dark);border-radius:10px;padding:9px 14px;font-size:.78rem;margin:-6px 0 14px;display:flex;gap:8px;align-items:flex-start;}
+
+/* Progress by work package: switch between sub tasks and stages; the sub-task chart can be long, so it scrolls inside the card */
+.chart-card.pg-wp .pg-wp-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;}
+.chart-card.pg-wp .pg-wp-scroll{max-height:430px;overflow-y:auto;overflow-x:hidden;}
+.chart-card.pg-wp #pgWpBox{position:relative;}
+.chart-card.pg-wp #pgWpBox canvas{max-height:none !important;}

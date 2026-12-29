@@ -7,7 +7,7 @@ const ExcelJS = require('exceljs');
 const TEAL = 'FF1B7A8C';
 const FILL = { good: 'FFE3F4EA', warn: 'FFFCF0D6', bad: 'FFF8E0E0', info: 'FFE0F0F5', muted: 'FFEDEFF1' };
 const FONT = { good: 'FF1F6B43', warn: 'FF8A5A00', bad: 'FF9E2B2B', info: 'FF1B6A7A', muted: 'FF5F6B73' };
-const NUM_FMT = { money: '#,##0.000', pct: '0.0"%"', num1: '0.0', ratio: '0.00', int: '#,##0', days: '#,##0', date: 'dd/mm/yyyy' };
+const NUM_FMT = { money: '#,##0.000', pct: '0.0"%"', num1: '0.0', qty: '#,##0.###', ratio: '0.00', int: '#,##0', days: '#,##0', date: 'dd/mm/yyyy' };
 const unwrap = c => (c && typeof c === 'object' && 'v' in c ? c.v : c);
 const toneOf = c => (c && typeof c === 'object' ? c.tone : undefined);
 
@@ -53,6 +53,11 @@ async function buildWorkbook(doc, meta = {}) {
     } else if (s.kind === 'stack') {
       heading(s.title);
       s.segments.forEach(g => { const row = put(r, g.label, g.value); row.getCell(2).alignment = { horizontal: 'right' }; tint(row.getCell(1), g.tone); r++; });
+      if (s.note) { ws.mergeCells(r, 1, r, 3); ws.getCell(r, 1).value = s.note; ws.getCell(r, 1).font = { italic: true, color: { argb: 'FF5F6B73' } }; r++; }
+      r++;
+    } else if (s.kind === 'bars' || s.kind === 'columns') {
+      heading(s.title);
+      s.items.forEach(g => { const row = put(r, g.label, excelValue(s.type, g.value), g.sub || ''); if (NUM_FMT[s.type]) row.getCell(2).numFmt = NUM_FMT[s.type]; row.getCell(2).alignment = { horizontal: 'right' }; r++; });
       if (s.note) { ws.mergeCells(r, 1, r, 3); ws.getCell(r, 1).value = s.note; ws.getCell(r, 1).font = { italic: true, color: { argb: 'FF5F6B73' } }; r++; }
       r++;
     } else if (s.kind === 'table') {

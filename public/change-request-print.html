@@ -147,6 +147,7 @@ async function load(){
           <td class="k">Submitter Name</td><td class="v">${esc(cr.submitterName || '—')}</td>
           <td class="k">Contract Ref / PO Ref</td><td class="v">${esc(cr.contractReference || '—')}</td>
         </tr>
+        ${cr.eventLabel ? `<tr><td class="k">Linked Activity (Sequence of Events)</td><td class="v" colspan="3">${esc(cr.eventLabel)}${cr.eventId ? '' : ' <span style="color:var(--muted);font-size:.72rem;">(no longer in the Sequence of Events)</span>'}</td></tr>` : ''}
         <tr>
           <td class="k">Original Completion Date</td><td class="v">${fmtDate(cr.originalCompletionDate)}</td>
           <td class="k">Revised Completion Date</td><td class="v"><strong>${fmtDate(cr.revisedCompletionDate)}</strong></td>

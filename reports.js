@@ -99,7 +99,7 @@ module.exports = function registerReports(app, d) {
     const c = {
       user, today, period, ids: idList, allow, allowUsed, STAGES, SubPerf, crewLineCost, opts: {}, filter: filter || null,
       projects: memo(() => listProjects(idList)),
-      events: memo(async () => (filter ? PC.filterEvents(await listEvents(idList), filter.subs, filter) : listEvents(idList)).then(list => list.filter(e => acl.canOn(user, 'events', 'view', e.projectId)))),
+      events: memo(async () => { const all = await listEvents(idList); return (filter ? PC.filterEvents(all, filter.subs, filter) : all).filter(e => acl.canOn(user, 'events', 'view', e.projectId)); }),
       // progress analysis of the whole scope (planned / actual %, SPI, days ahead / behind, forecast) — worked out once, shared by the blocks that need it
       analysis: memo(async () => PC.analyse(await c.projects(), await c.events(), { today, from: period.from, to: period.to })),
       risks: memo(() => listRisks(null, idList)),
@@ -108,16 +108,31 @@ module.exports = function registerReports(app, d) {
       // which subcontractor(s) carry each Sequence-of-Events line: a crew / labour line names its event and its sub contractor
       eventCrews: memo(async () => (await q(`SELECT pc.event_id, pc.project_id, pc.contractor_id, ct.name AS contractor FROM project_crews pc JOIN contractors ct ON ct.id = pc.contractor_id
         WHERE pc.event_id IS NOT NULL AND pc.project_id = ANY(?::int[]) ORDER BY ct.name`)).filter(r => acl.canOn(user, 'events', 'view', r.project_id))),
+      // the dated actual-quantity entries typed into the "Actual quantity by date" pop-up on a material / crew line (Sequence of Events),
+      // with the line they belong to; oldest first so a running total per line can be built
+      actualEntries: memo(async () => (await q(`SELECT en.id, en.project_id, en.line_kind, en.line_id, en.entry_date, en.quantity, en.note, en.created_by, en.created_at,
+          COALESCE(m.event_id, pc.event_id) AS event_id,
+          CASE WHEN en.line_kind = 'material' THEN m.material_name ELSE pc.resource_name END AS line_name,
+          CASE WHEN en.line_kind = 'material' THEN m.unit ELSE pc.rate_basis END AS unit,
+          CASE WHEN en.line_kind = 'material' THEN m.planned_qty ELSE pc.quantity END AS planned_qty,
+          CASE WHEN en.line_kind = 'material' THEN m.consumed_qty ELSE pc.actual_qty END AS actual_qty,
+          CASE WHEN en.line_kind = 'material' THEN m.unit_rate ELSE pc.unit_rate END AS unit_rate, pc.rate_basis, pc.allocated_days,
+          pc.contractor_id, ct.name AS contractor, pc.po_ref
+        FROM line_actual_entries en
+        LEFT JOIN project_materials m ON en.line_kind = 'material' AND m.id = en.line_id
+        LEFT JOIN project_crews pc ON en.line_kind = 'crew' AND pc.id = en.line_id
+        LEFT JOIN contractors ct ON ct.id = pc.contractor_id
+        WHERE en.project_id = ANY(?::int[]) ORDER BY en.entry_date, en.id`)).filter(r => r.line_name != null && acl.canOn(user, 'events', 'view', r.project_id))),
       costLines: memo(async () => ({
         materials: await q('SELECT project_id, stage, material_name, supplier, status, planned_qty, consumed_qty, unit_rate, delivery_date FROM project_materials WHERE project_id = ANY(?::int[])'),
         crews: await q('SELECT project_id, stage, quantity, actual_qty, rate_basis, unit_rate, allocated_days FROM project_crews WHERE project_id = ANY(?::int[])')
       })),
-      crs: memo(async () => (await q(`SELECT cr.id, cr.project_id, cr.cr_code, cr.cr_type, cr.cr_source, cr.date_submitted,
+      crs: memo(async () => (await q(`SELECT cr.id, cr.project_id, cr.cr_code, cr.cr_type, cr.cr_source, cr.date_submitted, cr.event_label,
           (SELECT COUNT(*) FROM change_analyses a WHERE a.change_request_id = cr.id) AS analysis_count,
           (SELECT COALESCE(SUM(a.cost_impact), 0) FROM change_analyses a WHERE a.change_request_id = cr.id) AS cost_impact,
           (SELECT x.decision FROM change_decisions x WHERE x.change_request_id = cr.id ORDER BY x.decision_date DESC, x.id DESC LIMIT 1) AS decision
         FROM change_requests cr WHERE cr.deleted_at IS NULL AND cr.project_id = ANY(?::int[]) ORDER BY cr.date_submitted DESC, cr.id DESC`)).map(r => ({
-        id: r.id, projectId: r.project_id, crCode: r.cr_code, crType: r.cr_type, crSource: r.cr_source || 'Client', dateSubmitted: r.date_submitted,
+        id: r.id, projectId: r.project_id, crCode: r.cr_code, crType: r.cr_type, crSource: r.cr_source || 'Client', dateSubmitted: r.date_submitted, eventLabel: r.event_label || '',
         analysisCount: r.analysis_count, costImpact: Number(r.cost_impact) || 0, decision: r.decision || null }))),
       certs: memo(async () => (await q('SELECT * FROM completion_certificates WHERE deleted_at IS NULL AND project_id = ANY(?::int[]) ORDER BY id')).map(r => ({
         id: r.id, projectId: r.project_id, certificateNumber: r.certificate_number, certificateType: r.certificate_type, status: r.status, completionDate: r.completion_date,

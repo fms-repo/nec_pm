@@ -13,8 +13,10 @@
      { kind:'table',   title, note, columns:[{ key, label, type, align }], rows:[{ key: value | {v, tone, sub} }], totals:{…}, empty }
      { kind:'stack',   title, note, segments:[{ label, value, tone }] }
      { kind:'bullets', title, items:[{ text, tone }] }
+     { kind:'bars',    title, note, type, items:[{ label, value, sub, tone }] }     horizontal bar chart (ranking)
+     { kind:'columns', title, note, type, items:[{ label, value, sub, tone }] }     vertical column chart (over time)
      { kind:'text',    title, text }
-   Column / KPI types: text · int · money · pct · num1 · ratio · date · days.   Tones: good · warn · bad · info · muted.
+   Column / KPI types: text · int · money · pct · num1 · qty · ratio · date · days.   Tones: good · warn · bad · info · muted.
 
    Block `needs` (checked for the person generating the report; the administrator passes everything):
      menus   – at least one of these sidebar menus      views – every one of these resources is viewable
@@ -59,6 +61,8 @@ const kpis = (title, items) => ({ kind: 'kpis', title, items });
 const table = (title, columns, rows, o = {}) => ({ kind: 'table', title, columns, rows, totals: o.totals || null, note: o.note || '', empty: o.empty || 'Nothing to show for the selected projects.', pageBreak: !!o.pageBreak });
 const stack = (title, segments, o = {}) => ({ kind: 'stack', title, segments, note: o.note || '' });
 const bullets = (title, items) => ({ kind: 'bullets', title, items });
+const bars = (title, type, items, o = {}) => ({ kind: 'bars', title, type, items, note: o.note || '', empty: o.empty || '' });
+const columns = (title, type, items, o = {}) => ({ kind: 'columns', title, type, items, note: o.note || '', empty: o.empty || '' });
 const text = (title, t) => ({ kind: 'text', title, text: t });
 const col = (key, label, type = 'text', align) => ({ key, label, type, align: align || (['text'].includes(type) ? 'left' : type === 'date' ? 'center' : 'right') });
 
@@ -384,6 +388,110 @@ block('progress-by-event', 'Progress & schedule', 'Progress by event', 'Every ev
     ];
   });
 
+/* ---------- Actual quantity log: the dated entries typed on the Sequence of Events ---------- */
+// The dated actual-quantity entries in scope: narrowed by the event / subcontractor filter, each with the running total of its line
+// (over the line's whole history, not only the report period). Shared by the log report and the project manager pack.
+async function loadActualLog(c) {
+  const E = await c.events(), evOf = new Map(E.map(e => [e.id, e])), P = await c.projects(), pName = new Map(P.map(p => [p.id, p.name]));
+  const only = c.filter && c.filter.subcontractorIds.length ? new Set(c.filter.subcontractorIds) : null;
+  // an event / subcontractor filter narrows the log to those events (and, for a subcontractor filter, to that subcontractor's crew lines)
+  const all = (await c.actualEntries()).filter(r => (r.event_id ? evOf.has(r.event_id) : !c.filter) && (!only || (r.line_kind === 'crew' && only.has(r.contractor_id || 0))));
+  const run = new Map();
+  all.forEach(r => { const k = r.line_kind + ':' + r.line_id; run.set(k, r3((run.get(k) || 0) + Number(r.quantity))); r._accum = run.get(k);
+    r._value = r.line_kind === 'material' ? r3(Number(r.quantity) * (Number(r.unit_rate) || 0)) : r3(c.crewLineCost(r.quantity, r.rate_basis, r.unit_rate, r.allocated_days)); });
+  const info = r => { const ev = evOf.get(r.event_id) || {}; return { project: pName.get(r.project_id) || ev.projectName || '', seq: ev.seqNo, event: ev.eventName || '(no event)' }; };
+  const kind = r => (r.line_kind === 'material' ? 'Material' : 'Crew / labour');
+  return { all, info, kind };
+}
+
+/* Subcontractor-wise, PO-wise and monthly summaries of the dated actual quantities. Quantities of different lines have different units, so
+   the summaries are in OMR: the value of the work entered = quantity × the line's rate (a crew line uses its own pricing, lump sum or rate × days).
+   `all` = every entry in scope (running totals already worked out), `inP` = those dated inside the report period.
+   Each summary is a chart plus a table, and a short "in words" list comes first, so it reads on screen, in print and in Excel alike. */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthLabel = k => `${MONTHS[+k.slice(5, 7) - 1]} ${k.slice(0, 4)}`;
+function actualSummary(c, all, inP, prefix = '') {
+  if (!all.length) return [];
+  const T = x => `${prefix}${x}`, val = rows => r3(sum(rows, x => x._value)), lineKey = x => x.line_kind + ':' + x.line_id;
+  const upto = all.filter(x => day(x.entry_date) <= c.period.to), pv = val(inP), pct = (v, t) => (t > 0 ? r1(v / t * 100) : 0);
+  const subKey = x => (x.line_kind === 'crew' ? 'c' + (x.contractor_id || 0) : 'mat'), subLabel = x => (x.line_kind === 'crew' ? (x.contractor || 'No subcontractor named') : 'Materials (no subcontractor)');
+  const poKey = x => (x.line_kind === 'crew' ? `c${x.contractor_id || 0}|${String(x.po_ref || '').trim().toLowerCase()}` : 'mat'),
+    poLabel = x => (x.line_kind === 'crew' ? `${String(x.po_ref || '').trim() || 'No PO ref'}${x.contractor ? ' · ' + x.contractor : ''}` : 'Materials (no PO)');
+  const group = (keyOf, labelOf) => {
+    const g = new Map();
+    inP.forEach(x => { const k = keyOf(x); if (!g.has(k)) g.set(k, { label: labelOf(x), n: 0, lines: new Set(), value: 0, toDate: 0 }); const e = g.get(k); e.n++; e.lines.add(lineKey(x)); e.value += x._value; });
+    upto.forEach(x => { const e = g.get(keyOf(x)); if (e) e.toDate += x._value; });
+    return [...g.values()].map(e => ({ ...e, lines: e.lines.size, value: r3(e.value), toDate: r3(e.toDate), share: pct(e.value, pv) })).sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+  };
+  const subs = group(subKey, subLabel), pos = group(poKey, poLabel);
+  const tab = (title, first, rows) => table(title, [col('label', first), col('n', 'Entries', 'int'), col('lines', 'Lines', 'int'), col('value', `Value ${c.period.label} (OMR)`, 'money'), col('share', 'Share', 'pct'), col('toDate', 'Value to date (OMR)', 'money')],
+    rows.map(r => ({ label: r.label, n: r.n, lines: r.lines, value: r.value, share: r.share, toDate: r.toDate })),
+    { totals: rows.length > 1 ? { label: 'Total', n: sum(rows, r => r.n), lines: new Set(inP.map(lineKey)).size, value: r3(sum(rows, r => r.value)), share: rows.length ? 100 : 0, toDate: r3(sum(rows, r => r.toDate)) } : null,
+      empty: `No actual quantity was entered ${c.period.label}.`, note: 'Value = quantity entered × the line\'s rate (OMR). "Value to date" = everything entered up to the end of the period.' });
+  const chart = (title, rows, note) => bars(title, 'money', rows.slice(0, 10).map(r => ({ label: r.label, value: r.value, sub: `${r.share}%` })), { note: note || (rows.length > 10 ? `Top 10 of ${rows.length}; the table lists them all.` : ''), empty: `No actual quantity was entered ${c.period.label}.` });
+
+  // monthly: every month up to the end of the period (last 12 shown), cumulative over the whole history
+  const byM = new Map();
+  upto.forEach(x => { const k = day(x.entry_date).slice(0, 7); if (!byM.has(k)) byM.set(k, { k, n: 0, lines: new Set(), value: 0 }); const e = byM.get(k); e.n++; e.lines.add(lineKey(x)); e.value += x._value; });
+  let cum = 0;
+  const months = [...byM.values()].sort((a, b) => a.k.localeCompare(b.k)).map(e => { cum = r3(cum + e.value); return { ...e, lines: e.lines.size, value: r3(e.value), cum }; });
+  // a continuous run of calendar months (empty months show as 0), ending with the month the period ends in; at most the last 12
+  const endK = c.period.to.slice(0, 7), nextK = k => { const y = +k.slice(0, 4), m = +k.slice(5, 7); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+  const shown = [];
+  if (months.length) { let k = months[0].k; const have = new Map(months.map(m => [m.k, m])); let carry = 0, all12 = [];
+    while (k <= endK) { const m = have.get(k); if (m) carry = m.cum; all12.push(m || { k, n: 0, lines: 0, value: 0, cum: carry }); k = nextK(k); }
+    shown.push(...all12.slice(-12)); months.length = 0; months.push(...all12); }
+  const inPeriod = k => k >= c.period.from.slice(0, 7) && k <= c.period.to.slice(0, 7);
+
+  // in words
+  const words = [], om = v => `OMR ${omr(v)}`;
+  if (inP.length) {
+    words.push({ text: `${om(pv)} of work was entered ${c.period.label}: ${inP.length} entr${inP.length === 1 ? 'y' : 'ies'} on ${new Set(inP.map(lineKey)).size} line${new Set(inP.map(lineKey)).size === 1 ? '' : 's'}.`, tone: 'info' });
+    const named = subs.filter(x => x.label !== 'Materials (no subcontractor)');
+    if (named[0]) words.push({ text: `Subcontractors: ${named.slice(0, 3).map(x => `${x.label} ${om(x.value)} (${x.share}%)`).join(', ')}${named.length > 3 ? ` and ${named.length - 3} more` : ''}.`, tone: 'muted' });
+    if (pos[0] && pos[0].label !== 'Materials (no PO)') words.push({ text: `Largest PO: ${pos[0].label} — ${om(pos[0].value)} (${pos[0].share}% of the period)${pos.length > 1 ? `; ${pos.length} POs in all` : ''}.`, tone: 'muted' });
+  } else words.push({ text: `No actual quantity was entered ${c.period.label}.`, tone: 'warn' });
+  if (months.length) {
+    const top = months.reduce((a, b) => (b.value > a.value ? b : a)), last = months[months.length - 1], prev = months[months.length - 2];
+    words.push({ text: `By month: ${om(cum)} entered to date over ${months.length} month${months.length === 1 ? '' : 's'}; the busiest was ${monthLabel(top.k)} (${om(top.value)}).`, tone: 'muted' });
+    if (prev && prev.value > 0) { const d = r1((last.value - prev.value) / prev.value * 100); words.push({ text: `${monthLabel(last.k)} is ${d >= 0 ? 'up' : 'down'} ${Math.abs(d)}% on ${monthLabel(prev.k)} (${om(last.value)} against ${om(prev.value)}).`, tone: d >= 0 ? 'good' : 'warn' }); }
+  }
+  return [
+    bullets(T('Actual quantities — summary in words'), words),
+    chart(T('Subcontractor-wise — chart'), subs), tab(T('Subcontractor-wise summary'), 'Subcontractor', subs),
+    chart(T('PO-wise — chart'), pos), tab(T('PO-wise summary'), 'PO ref · contractor', pos),
+    columns(T('Monthly — chart'), 'money', shown.map(m => ({ label: monthLabel(m.k), value: m.value, tone: inPeriod(m.k) ? 'good' : 'info' })), { note: 'Value of the work entered each month (OMR); green = a month inside the report period.' + (months.length > 12 ? ` Last 12 of ${months.length} months.` : ''), empty: 'No actual quantity has been entered.' }),
+    table(T('Monthly summary'), [col('month', 'Month'), col('n', 'Entries', 'int'), col('lines', 'Lines', 'int'), col('value', 'Value entered (OMR)', 'money'), col('cum', 'Cumulative (OMR)', 'money')],
+      shown.map(m => ({ month: cell(monthLabel(m.k), inPeriod(m.k) ? 'good' : undefined), n: m.n, lines: m.lines, value: m.value, cum: m.cum })), { empty: 'No actual quantity has been entered.', note: 'Cumulative runs from the first entry on record, so it is not reset by the 12-month view.' })
+  ];
+}
+
+block('actual-qty-log', 'Progress & schedule', 'Actual quantity log (dated entries)', 'The dated actual quantities entered on the Sequence of Events (the "Actual quantity by date" pop-up of a material or crew line): totals per line and every entry with its date, running total, note and who entered it.',
+  { menus: ['progress', 'gantt', 'overview'], views: ['events'] }, async c => {
+    const { all, info, kind } = await loadActualLog(c);
+    const inP = all.filter(r => inRange(day(r.entry_date), c.period.from, c.period.to));
+    const lines = new Map();
+    inP.forEach(r => { const k = r.line_kind + ':' + r.line_id; const g = lines.get(k) || { r, n: 0, qty: 0, last: '' }; g.n++; g.qty = r3(g.qty + Number(r.quantity)); if (day(r.entry_date) > g.last) g.last = day(r.entry_date); lines.set(k, g); });
+    const sumRows = [...lines.values()].map(({ r, n, qty, last }) => { const i = info(r), planned = Number(r.planned_qty) || 0, done = Number(r.actual_qty) || 0;
+      return { project: i.project, seq: i.seq, event: i.event, kind: kind(r), line: r.line_name, sub: r.contractor || '—', po: r.po_ref || '—', unit: r.unit || '—', planned, n, qty, done, pct: planned > 0 ? cell(r1(done / planned * 100), done > planned + 1e-9 ? 'bad' : undefined) : null, last }; })
+      .sort((a, b) => a.project.localeCompare(b.project) || (a.seq || 0) - (b.seq || 0) || a.kind.localeCompare(b.kind) || a.line.localeCompare(b.line));
+    const detail = inP.slice().sort((a, b) => String(b.entry_date).localeCompare(String(a.entry_date)) || b.id - a.id).map(r => { const i = info(r);
+      return { date: day(r.entry_date), project: i.project, seq: i.seq, event: i.event, kind: kind(r), line: r.line_name, sub: r.contractor || '—', po: r.po_ref || '—', unit: r.unit || '—', qty: Number(r.quantity), accum: r._accum, planned: Number(r.planned_qty) || 0, note: r.note || '', by: r.created_by || '—' }; });
+    const people = new Set(inP.map(r => r.created_by).filter(Boolean)), events = new Set(inP.map(r => r.event_id).filter(Boolean));
+    const lastDay = inP.length ? inP.map(r => day(r.entry_date)).sort().pop() : null;
+    return [
+      kpis(`Actual quantity entries ${c.period.label}`, [{ label: 'Entries', value: inP.length, type: 'int', sub: `${all.length} on record in all` }, { label: 'Lines updated', value: lines.size, type: 'int', sub: `${[...lines.values()].filter(g => g.r.line_kind === 'material').length} material · ${[...lines.values()].filter(g => g.r.line_kind === 'crew').length} crew` },
+        { label: 'Events touched', value: events.size, type: 'int' }, { label: 'Last entry', value: lastDay, type: 'date' }, { label: 'Entered by', value: people.size, type: 'int', sub: [...people].slice(0, 3).join(', ') }]),
+      ...actualSummary(c, all, inP),
+      table('Actual quantity by line', [col('project', 'Project'), col('seq', '#', 'int'), col('event', 'Event'), col('kind', 'Type'), col('line', 'Material / resource'), col('sub', 'Subcontractor'), col('po', 'PO ref'), col('unit', 'Unit / basis'),
+        col('planned', 'Planned qty', 'qty'), col('n', 'Entries', 'int'), col('qty', `Logged ${c.period.label}`, 'qty'), col('done', 'Actual to date', 'qty'), col('pct', 'Actual / planned', 'pct'), col('last', 'Last entry', 'date')], sumRows,
+      { empty: `No actual quantity was entered ${c.period.label}.`, note: 'Quantities are in the unit of each line (a material\'s unit, or the crew line\'s rate basis), so they are not added across lines. "Actual to date" is the line\'s Actual / Consumed Qty on the Sequence of Events — the total of all its entries (and anything typed directly).' }),
+      table('Dated entries', [col('date', 'Date', 'date'), col('project', 'Project'), col('seq', '#', 'int'), col('event', 'Event'), col('kind', 'Type'), col('line', 'Material / resource'), col('sub', 'Subcontractor'), col('po', 'PO ref'), col('unit', 'Unit / basis'),
+        col('qty', 'Quantity', 'qty'), col('accum', 'Accumulated', 'qty'), col('planned', 'Planned qty', 'qty'), col('note', 'Note'), col('by', 'Entered by')], detail,
+      { empty: `No dated entries ${c.period.label}.`, note: 'Newest first. Accumulated = the line\'s running total up to and including that entry.' })
+    ];
+  });
+
 /* ---------- Financial ---------- */
 block('financial-evm', 'Financial', 'Earned value (EVM) by project', 'Budget, planned value, earned value, actual cost, CPI / SPI and forecast at completion for each project.',
   { menus: ['financial'] }, async c => {
@@ -430,8 +538,8 @@ block('change-cost', 'Financial', 'Change requests and cost impact', 'Where each
         { label: 'Approved', value: K.filter(k => k.decision === 'Approved').length, tone: 'good' }, { label: 'Rejected / deferred', value: K.filter(k => k.decision === 'Rejected' || k.decision === 'Deferred').length, tone: 'muted' }]),
       table('Change requests by project', [col('project', 'Project'), col('total', 'Requests', 'int'), col('wa', 'Awaiting analysis', 'int'), col('wd', 'Awaiting decision', 'int'), col('ok', 'Approved', 'int'), col('no', 'Rejected / deferred', 'int'), col('cost', 'Approved cost impact (OMR)', 'money')],
         rows, { totals: P.length > 1 ? { project: 'Total', total: sum(rows, r => r.total), wa: sum(rows, r => r.wa), wd: sum(rows, r => r.wd), ok: sum(rows, r => r.ok), no: sum(rows, r => r.no), cost: r3(sum(rows, r => r.cost)) } : null, empty: 'No change requests.' }),
-      table('Change requests still open', [col('code', 'Reference'), col('project', 'Project'), col('type', 'Type'), col('source', 'Raised by'), col('submitted', 'Submitted', 'date'), col('age', 'Age (days)', 'int'), col('stage', 'Stage'), col('cost', 'Cost impact (OMR)', 'money')],
-        open.slice(0, 25).map(k => ({ code: k.crCode, project: pn[k.projectId], type: k.crType, source: k.crSource, submitted: k.dateSubmitted, age: k.dateSubmitted ? cell(diff(day(k.dateSubmitted), today), diff(day(k.dateSubmitted), today) > 30 ? 'warn' : undefined) : null, stage: stage(k), cost: k.costImpact })),
+      table('Change requests still open', [col('code', 'Reference'), col('project', 'Project'), col('type', 'Type'), col('source', 'Raised by'), col('activity', 'Linked activity'), col('submitted', 'Submitted', 'date'), col('age', 'Age (days)', 'int'), col('stage', 'Stage'), col('cost', 'Cost impact (OMR)', 'money')],
+        open.slice(0, 25).map(k => ({ code: k.crCode, project: pn[k.projectId], type: k.crType, source: k.crSource, activity: k.eventLabel || '—', submitted: k.dateSubmitted, age: k.dateSubmitted ? cell(diff(day(k.dateSubmitted), today), diff(day(k.dateSubmitted), today) > 30 ? 'warn' : undefined) : null, stage: stage(k), cost: k.costImpact })),
         { empty: 'Every change request has a decision.', note: open.length > 25 ? `Showing the 25 oldest of ${open.length}.` : '' })
     ];
   });
@@ -724,11 +832,12 @@ block('project-financials', 'Management', 'Project financial position', 'Contrac
   });
 
 /* ---------- Project manager pack: a page (a group of sections) per project ---------- */
-block('pm-project-pack', 'Project management', 'Project manager pack (a page per project)', 'For each project: snapshot, stage progress, task watch-list, subcontractors, risks, issues, change requests, overdue deliveries, approvals and milestones. (Up to 12 projects.)',
+block('pm-project-pack', 'Project management', 'Project manager pack (a page per project)', 'For each project: snapshot, stage progress, task watch-list, subcontractors, dated actual quantities, risks, issues, change requests, overdue deliveries, approvals and milestones. (Up to 12 projects.)',
   { menus: ['progress', 'gantt'] }, async c => {
     const all = [...(await c.projects())].sort((a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true })), P = all.slice(0, 12), E = await c.events(), an = await c.analysis(), subs = await subsByEvent(c), today = c.today, fin = c.allow.finance, out = [];
     const by = new Map(an.rows.map(r => [r.id, r]));
     const R = c.allow.risks ? (await c.risks()).filter(OPEN_RISK) : null, I = c.allow.issues ? (await c.issues()).filter(OPEN_ISSUE) : null, M = c.allow.milestones ? await c.milestones() : null, K = c.allow.changes ? await c.crs() : null;
+    const { all: logAll, info: logInfo, kind: logKind } = await loadActualLog(c);
     const A = await c.approvals(), { materials } = await c.costLines(), aopts = { today, from: c.period.from, to: c.period.to };
     const mine = (arr, p) => arr.filter(x => x.projectId === p.id), openCr = (p) => (K ? mine(K, p).filter(x => !x.decision) : []);
 
@@ -795,6 +904,15 @@ block('pm-project-pack', 'Project management', 'Project manager pack (a page per
 
       /* 5. risks, issues, change requests — a table appears only when it has rows; the empty ones are summarised in one line */
       const opt = [];
+      /* 4b. dated actual quantities entered on the Sequence of Events: subcontractor / PO / monthly summaries, then the latest entries */
+      { const L = logAll.filter(x => x.project_id === p.id && inRange(day(x.entry_date), c.period.from, c.period.to)).sort((a, b) => String(b.entry_date).localeCompare(String(a.entry_date)) || b.id - a.id);
+        const t = table(ts(`Actual quantities entered ${c.period.label}`), [col('date', 'Date', 'date'), col('event', 'Event'), col('kind', 'Type'), col('line', 'Material / resource'), col('sub', 'Subcontractor'), col('po', 'PO ref'),
+          col('qty', 'Quantity', 'qty'), col('unit', 'Unit / basis'), col('accum', 'Accumulated', 'qty'), col('planned', 'Planned qty', 'qty'), col('note', 'Note'), col('by', 'Entered by')],
+        L.slice(0, 15).map(x => ({ date: day(x.entry_date), event: `${logInfo(x).seq != null ? logInfo(x).seq + '. ' : ''}${logInfo(x).event}`, kind: logKind(x), line: x.line_name, sub: x.contractor || '—', po: x.po_ref || '—', qty: Number(x.quantity), unit: x.unit || '—', accum: x._accum, planned: Number(x.planned_qty) || 0, note: x.note || '', by: x.created_by || '—' })),
+        { empty: 'No actual quantity was entered.', note: [L.length > 15 && `Showing the 15 latest of ${L.length} entries — the Actual quantity log report lists them all.`, 'Accumulated = the line\'s running total up to and including that entry.'].filter(Boolean).join(' ') });
+        const mineAll = logAll.filter(x => x.project_id === p.id);
+        if (mineAll.length) actualSummary(c, mineAll, L, ts('')).forEach(x => out.push(x));
+        (L.length ? out : opt).push(t); }
       if (R) {
         const L = mine(R, p).sort((a, b) => b.inherentScore - a.inherentScore);
         opt.push(table(ts('Open risks'), [col('title', 'Risk'), col('category', 'Category'), col('owner', 'Owner'), col('score', 'Score', 'int'), col('residual', 'Residual', 'int'), col('status', 'Status'), col('target', 'Mitigation target', 'date')],
@@ -810,8 +928,8 @@ block('pm-project-pack', 'Project management', 'Project manager pack (a page per
       }
       if (K) {
         const L = openCr(p).sort((a, b) => (a.dateSubmitted || '').localeCompare(b.dateSubmitted || ''));
-        opt.push(table(ts('Change requests awaiting a decision'), [col('code', 'Reference'), col('type', 'Type'), col('source', 'Raised by'), col('submitted', 'Submitted', 'date'), col('age', 'Age (days)', 'int'), col('stage', 'Stage'), ...(fin ? [col('cost', 'Cost impact (OMR)', 'money')] : [])],
-          L.slice(0, 8).map(k => { const a = k.dateSubmitted ? diff(day(k.dateSubmitted), today) : null; return { code: k.crCode, type: k.crType, source: k.crSource, submitted: k.dateSubmitted, age: a == null ? null : cell(a, a > 30 ? 'warn' : undefined), stage: k.analysisCount > 0 ? 'Awaiting decision' : 'Awaiting analysis', cost: k.costImpact }; }),
+        opt.push(table(ts('Change requests awaiting a decision'), [col('code', 'Reference'), col('type', 'Type'), col('source', 'Raised by'), col('activity', 'Linked activity'), col('submitted', 'Submitted', 'date'), col('age', 'Age (days)', 'int'), col('stage', 'Stage'), ...(fin ? [col('cost', 'Cost impact (OMR)', 'money')] : [])],
+          L.slice(0, 8).map(k => { const a = k.dateSubmitted ? diff(day(k.dateSubmitted), today) : null; return { code: k.crCode, type: k.crType, source: k.crSource, activity: k.eventLabel || '—', submitted: k.dateSubmitted, age: a == null ? null : cell(a, a > 30 ? 'warn' : undefined), stage: k.analysisCount > 0 ? 'Awaiting decision' : 'Awaiting analysis', cost: k.costImpact }; }),
           { empty: 'Every change request has a decision.', note: L.length > 8 ? `Showing the 8 oldest of ${L.length}.` : '' }));
       }
 
@@ -849,7 +967,7 @@ const REPORTS = [
     menus: ['overview', 'portfolio', 'health', 'progress'], layout: 'board', period: 'last-month', audience: 'Executive · Management · PMO',
     blocks: ['mgmt-overview', 'mgmt-escalations', 'project-scorecard', 'project-financials', ['risk-register', { top: 5 }]] },
   { key: 'pm-project-report', category: 'Project management', icon: 'bi-journal-check', title: 'Project manager report — detailed by project', tag: 'Project manager',
-    description: 'A section for every project: snapshot, stage progress, overdue and upcoming tasks, subcontractor progress, risks, issues, change requests, deliveries, approvals and milestones.',
+    description: 'A section for every project: snapshot, stage progress, overdue and upcoming tasks, subcontractor progress, actual quantities entered, risks, issues, change requests, deliveries, approvals and milestones.',
     menus: ['progress', 'gantt'], layout: 'standard', period: 'last-month', audience: 'Project managers · PMO',
     blocks: ['pm-project-pack'] },
   { key: 'executive', category: 'Management', icon: 'bi-bank', title: 'Executive portfolio summary', tag: 'Board pack',
@@ -867,11 +985,15 @@ const REPORTS = [
   { key: 'progress-subcontractor', category: 'Progress & schedule', icon: 'bi-people', title: 'Progress report — by subcontractor', tag: 'Subcontractor',
     description: 'Progress of each subcontractor: planned vs actual, SPI, days ahead / behind, overdue events and the events they carry.',
     menus: ['progress', 'gantt', 'overview'], layout: 'standard', period: 'this-month', audience: 'PMO · Project managers · SCM',
-    blocks: ['progress-by-subcontractor'] },
+    blocks: ['progress-by-subcontractor'], optional: [{ key: 'actual-qty-log', label: 'Add the dated actual-quantity log' }] },
   { key: 'progress-event', category: 'Progress & schedule', icon: 'bi-list-check', title: 'Progress report — by event', tag: 'Event',
     description: 'Every event of the Sequence of Events with its subcontractor, planned vs actual dates and progress, variance and days late.',
     menus: ['progress', 'gantt', 'overview'], layout: 'compact', period: 'this-month', audience: 'PMO · Project managers',
-    blocks: ['progress-by-event'] },
+    blocks: ['progress-by-event'], optional: [{ key: 'actual-qty-log', label: 'Add the dated actual-quantity log' }] },
+  { key: 'actual-qty-log', category: 'Progress & schedule', icon: 'bi-calendar2-check', title: 'Actual quantity log — by date', tag: 'Actuals',
+    description: 'Every dated actual quantity entered on the Sequence of Events: totals per material / crew line, and each entry with its date, running total, note and who entered it.',
+    menus: ['progress', 'gantt', 'overview'], layout: 'compact', period: 'this-month', audience: 'PMO · Project managers · Site teams',
+    blocks: ['actual-qty-log'] },
   { key: 'schedule', category: 'Progress & schedule', icon: 'bi-kanban', title: 'Schedule and Gantt status', tag: 'Schedule',
     description: 'Stage progress, every task past its planned finish and everything due in the next 14 days.',
     menus: ['gantt', 'progress'], layout: 'standard', period: 'this-month', audience: 'PMO · Project managers',

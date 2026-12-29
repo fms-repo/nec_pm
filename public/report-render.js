@@ -17,6 +17,7 @@
       case 'money': return nf(v, 3);
       case 'pct': return nf(v, 1) + '%';
       case 'num1': return nf(v, 1);
+      case 'qty': return Number(v).toLocaleString('en-US', { maximumFractionDigits: 3 });
       case 'ratio': return nf(v, 2);
       case 'int': case 'days': return nf(v, 0);
       case 'date': return date(v);
@@ -48,12 +49,27 @@
     return `<div class="rd-stack">${s.segments.filter(g => g.value > 0).map(g => `<span class="t-${g.tone || 'muted'}" style="flex:${g.value}" title="${esc(g.label)}: ${g.value}">${g.value}</span>`).join('')}</div>
       <div class="rd-legend">${s.segments.map(g => `<span><i class="t-${g.tone || 'muted'}"></i>${esc(g.label)} <b>${nf(g.value, 0)}</b></span>`).join('')}</div>${s.note ? `<div class="rd-note">${esc(s.note)}</div>` : ''}`;
   }
+  // short form for chart labels: 12,345 -> 12.3k, 1,234,567 -> 1.23M (the full figure is in the tooltip and in the table beside the chart)
+  const short = v => { const n = Number(v) || 0, a = Math.abs(n); return a >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : a >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : nf(n, 0); };
+  function barsHtml(s) {
+    const max = Math.max(...s.items.map(i => Number(i.value) || 0), 0);
+    if (!max) return `<div class="rd-empty">${esc(s.empty || 'Nothing to chart.')}</div>`;
+    return `<div class="rd-bars">${s.items.map(i => `<div class="rd-bar" title="${esc(i.label)}: ${fmt(s.type, i.value)}${i.sub ? ' · ' + esc(i.sub) : ''}"><span class="l">${esc(i.label)}</span>
+      <span class="t"><i class="t-${i.tone || 'info'}" style="width:${Math.max(0.8, (Number(i.value) || 0) / max * 100).toFixed(1)}%"></i></span><span class="v">${fmt(s.type, i.value)}${i.sub ? ` <small>${esc(i.sub)}</small>` : ''}</span></div>`).join('')}</div>${s.note ? `<div class="rd-note">${esc(s.note)}</div>` : ''}`;
+  }
+  function columnsHtml(s) {
+    const max = Math.max(...s.items.map(i => Number(i.value) || 0), 0);
+    if (!max) return `<div class="rd-empty">${esc(s.empty || 'Nothing to chart.')}</div>`;
+    return `<div class="rd-cols">${s.items.map(i => `<div class="c" title="${esc(i.label)}: ${fmt(s.type, i.value)}${i.sub ? ' · ' + esc(i.sub) : ''}"><span class="v">${short(i.value)}</span><i class="t-${i.tone || 'info'}" style="height:${Math.max(2, Math.round((Number(i.value) || 0) / max * 120))}px"></i><span class="l">${esc(i.label)}</span></div>`).join('')}</div>${s.note ? `<div class="rd-note">${esc(s.note)}</div>` : ''}`;
+  }
   function sectionHtml(s, i) {
     const cls = `rd-sec k-${s.kind}${s.pageBreak ? ' rd-break' : ''}`;
     let body = '';
     if (s.kind === 'kpis') body = kpisHtml(s);
     else if (s.kind === 'table') body = tableHtml(s);
     else if (s.kind === 'stack') body = stackHtml(s);
+    else if (s.kind === 'bars') body = barsHtml(s);
+    else if (s.kind === 'columns') body = columnsHtml(s);
     else if (s.kind === 'bullets') body = `<ul class="rd-bullets">${s.items.map(b => `<li class="t-${b.tone || 'muted'}"><i></i><span>${esc(b.text)}</span></li>`).join('')}</ul>`;
     else if (s.kind === 'text') body = `<p class="rd-text${s.tone ? ' t-' + s.tone : ''}">${esc(s.text)}</p>`;
     return `<section class="${cls}" id="sec-${i}"><h2>${esc(s.title || '')}</h2>${body}</section>`;

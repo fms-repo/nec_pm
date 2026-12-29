@@ -130,6 +130,12 @@ h1,h2,h3,h4,.font-display{font-family:var(--font-display);}
   display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--ink);
 }
 .ms-toggle:hover{border-color:var(--teal);}
+.ms-toggle .ms-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.filter-bar .ms-toggle{max-width:260px;}
+[data-filter=project] .ms-menu{min-width:340px;max-width:min(520px,90vw);}
+[data-filter=project] .ms-menu label{text-transform:none;letter-spacing:normal;font-weight:500;color:var(--ink);font-size:.82rem;align-items:flex-start;}
+[data-filter=project] .ms-menu label input{margin-top:3px;}
+[data-filter=project] .ms-menu label span{line-height:1.3;}
 #pfGovernorateDropdown, #pfSubcontractorDropdown{width:100%;}
 #pfGovernorateDropdown .ms-toggle, #pfSubcontractorDropdown .ms-toggle{width:100%;}
 .ms-menu{
@@ -589,6 +595,10 @@ footer.app-footer{text-align:center;color:var(--muted);font-size:.72rem;padding:
 .pf-tabs .nav-link{border:none;border-radius:999px;background:var(--surface);color:var(--muted);font-size:.8rem;font-weight:700;padding:7px 14px;}
 .pf-tabs .nav-link:hover{background:var(--teal-light);color:var(--teal-dark);}
 .pf-tabs .nav-link.active{background:var(--teal);color:#fff;}
+/* the expanded Materials / Crew-Contractor area under an event: a light teal tint with a teal edge, so it reads as belonging to the event above */
+.evt-detail-panel{padding:14px 10px 18px 14px;background:#E3F0F3;border:1px solid #C5DDE3;border-left:4px solid var(--teal);border-radius:8px;margin:4px 0;}
+.evt-detail-panel .pf-line-table-wrap{background:#fff;border-color:#C5DDE3;}
+.evt-detail-panel .pf-hint{color:#2F6573;font-weight:700;}
 .pf-line-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap;}
 .pf-hint{font-size:.76rem;color:var(--muted);max-width:560px;}
 .pf-line-table-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:10px;}
@@ -674,6 +684,8 @@ tr[data-manual="1"] .prog-reset{display:inline-flex;} .prog-reset:hover{backgrou
 .evs-chip.active{border-color:var(--teal);box-shadow:0 0 0 2px rgba(27,122,140,.18);background:var(--teal-light);}
 .evs-chip .nm{font-weight:700;font-size:.8rem;color:var(--ink);display:block;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .evs-chip .mt{font-size:.7rem;color:var(--muted);display:block;margin-top:2px;}
+.evs-chip .po{display:block;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.7rem;font-weight:600;color:var(--teal);margin-top:1px;}
+.evs-po{display:inline-block;background:var(--teal-light);color:var(--teal);border-radius:6px;padding:0 7px;font-size:.72rem;font-weight:700;margin-left:4px;}
 .evs-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px;}
 .evs-kpi{border:1px solid var(--border);border-radius:10px;padding:9px 12px;background:#fff;}
 .evs-kpi h6{margin:0 0 3px;font-size:.62rem;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-weight:700;}
@@ -922,6 +934,13 @@ table.inv-line-table .form-control,table.inv-line-table .form-select{font-size:.
     </div>
 
     <div class="filter-bar" id="filterBar">
+      <div class="filter-item">
+        <label>Project</label>
+        <div class="ms-dropdown" data-filter="project">
+          <button class="ms-toggle" type="button">All Projects <i class="bi bi-chevron-down"></i></button>
+          <div class="ms-menu"></div>
+        </div>
+      </div>
       <div class="filter-item">
         <label>Location</label>
         <div class="ms-dropdown" data-filter="governorate">
@@ -1770,7 +1789,7 @@ let resourcesSubTab = 'members';      // which Resources sub-tab is showing: mem
 let externalPartyDraft = null;        // the external party currently being added/edited (inline form)
 let resourceGroupDraft = null;        // the group currently being added/edited (inline form)
 
-const filters = {governorate:[], status:[], contractor:'', type:'', dateFrom:'', dateTo:''};
+const filters = {project:[], governorate:[], status:[], contractor:'', type:'', dateFrom:'', dateTo:''};
 const sortState = {};
 const searchState = {};
 const charts = {};
@@ -1951,6 +1970,7 @@ function inDateRange(p){
 }
 function applyFilters(){
   return projects.filter(p=>{
+    if(filters.project.length && !filters.project.includes(String(p.id))) return false;
     if(filters.governorate.length && !(p.governorateNames||[p.governorate]).some(g=>filters.governorate.includes(g))) return false;
     if(filters.status.length && !filters.status.includes(p.status)) return false;
     if(filters.contractor && p.contractor!==filters.contractor) return false;
@@ -1979,16 +1999,18 @@ function filteredEventsFor(list){
 /* =========================================================
    FILTER UI BUILD
    ========================================================= */
-function buildMultiSelect(container, options, key, allLabel){
+function buildMultiSelect(container, rawOptions, key, allLabel){
   const menu = container.querySelector('.ms-menu');
   const toggle = container.querySelector('.ms-toggle');
-  filters[key] = filters[key].filter(v=> options.includes(v));
-  menu.innerHTML = options.map(o=>`<label><input type="checkbox" value="${o}" ${filters[key].includes(o)?'checked':''}> ${o}</label>`).join('') +
+  const options = rawOptions.map(o=> typeof o==='object' ? o : {value:o, label:o});
+  const labelOf = v=> (options.find(o=>o.value===v)||{}).label || v;
+  filters[key] = filters[key].filter(v=> options.some(o=>o.value===v));
+  menu.innerHTML = options.map(o=>`<label><input type="checkbox" value="${esc(o.value)}" ${filters[key].includes(o.value)?'checked':''}> <span>${esc(o.label)}</span></label>`).join('') +
     `<div class="ms-actions"><button type="button" class="ms-clear">Clear</button><button type="button" class="ms-close">Done</button></div>`;
 
   function refreshLabel(){
     const n = filters[key].length;
-    toggle.innerHTML = (n===0? allLabel : n===1? filters[key][0] : n+' selected') + ' <i class="bi bi-chevron-down"></i>';
+    toggle.innerHTML = `<span class="ms-lbl">${esc(n===0? allLabel : n===1? labelOf(filters[key][0]) : n+' selected')}</span> <i class="bi bi-chevron-down"></i>`;
   }
   menu.querySelectorAll('input[type=checkbox]').forEach(cb=>{
     cb.addEventListener('change', ()=>{
@@ -2024,8 +2046,12 @@ function populateSelect(selectEl, names, currentValue, allLabel){
 }
 
 function initFilters(){
+  const projContainer = document.querySelector('[data-filter=project]');
   const govContainer = document.querySelector('[data-filter=governorate]');
   const statusContainer = document.querySelector('[data-filter=status]');
+  const projectOptions = projects.slice().sort((a,b)=> String(a.code||'').localeCompare(String(b.code||''), undefined, {numeric:true}) || a.name.localeCompare(b.name))
+    .map(p=>({ value:String(p.id), label: p.code ? `${p.code} · ${p.name}` : p.name }));
+  buildMultiSelect(projContainer, projectOptions, 'project', 'All Projects');
   buildMultiSelect(govContainer, GOV_NAMES, 'governorate', 'All Locations');
   buildMultiSelect(statusContainer, STATUSES, 'status', 'All Statuses');
 
@@ -2040,9 +2066,9 @@ function initFilters(){
     document.getElementById('dateFrom').addEventListener('change', e=>{ filters.dateFrom = e.target.value; renderDashboard(); });
     document.getElementById('dateTo').addEventListener('change', e=>{ filters.dateTo = e.target.value; renderDashboard(); });
     document.getElementById('resetFilters').addEventListener('click', ()=>{
-      filters.governorate=[]; filters.status=[]; filters.contractor=''; filters.type=''; filters.dateFrom=''; filters.dateTo='';
+      filters.project=[]; filters.governorate=[]; filters.status=[]; filters.contractor=''; filters.type=''; filters.dateFrom=''; filters.dateTo='';
       document.querySelectorAll('.ms-menu input[type=checkbox]').forEach(cb=>cb.checked=false);
-      govContainer._refreshLabel(); statusContainer._refreshLabel();
+      projContainer._refreshLabel(); govContainer._refreshLabel(); statusContainer._refreshLabel();
       contractorSel.value=''; typeSel.value='';
       document.getElementById('dateFrom').value=''; document.getElementById('dateTo').value='';
       renderDashboard();
@@ -5382,7 +5408,7 @@ function eventBlockHTML(ev={}, seq, evMaterials=[], evCrews=[]){
     </td>
   </tr>`;
   const detailRow = `<tr class="evt-detail-row"${collapsed?' style="display:none;"':''}>
-    <td colspan="17"><div class="evt-detail-panel" style="padding:14px 10px 18px;background:var(--grey-bg);border-radius:8px;margin:4px 0;">
+    <td colspan="17"><div class="evt-detail-panel">
       ${materialsMiniTableHTML(evMaterials)}
       ${crewsMiniTableHTML(evCrews)}
     </div></td>
@@ -5393,7 +5419,7 @@ function orphanResourcesBlockHTML(materials, crews){
   return `<tr class="evt-orphan-row"><td></td><td></td><td colspan="14" style="font-weight:700;color:var(--ink);padding:10px 8px;">
       <i class="bi bi-exclamation-triangle" style="color:var(--amber);"></i> Other Materials &amp; Crew — not assigned to a specific event
     </td><td></td></tr>
-    <tr class="evt-detail-row"><td colspan="17"><div class="evt-detail-panel" style="padding:14px 10px 18px;background:var(--grey-bg);border-radius:8px;margin:4px 0;">
+    <tr class="evt-detail-row"><td colspan="17"><div class="evt-detail-panel">
       ${materialsMiniTableHTML(materials)}
       ${crewsMiniTableHTML(crews)}
     </div></td></tr>`;
@@ -5426,7 +5452,8 @@ function renderEventsAccordion(events, materials, crews){
 /* =========================================================
    SEQUENCE OF EVENTS - view by subcontractor
    An event belongs to a subcontractor when one of its Crew / Labour lines names that contractor (the same data the Cost
-   Statement uses, so nothing is entered twice). Value = the planned / actual cost of that subcontractor's own crew lines;
+   Statement uses, so nothing is entered twice). A contractor is split further by the PO ref no. on those lines: each
+   contractor + PO ref pair is its own group, so two POs of one contractor are never mixed. Value = the planned / actual cost of that subcontractor's own crew lines;
    materials are not tied to a subcontractor. Everything is read live from the form, so unsaved edits show too.
    ========================================================= */
 let evtView = 'list', evtSubSel = 'all';
@@ -5461,27 +5488,32 @@ function eventsBySubModel(){
   const crews = readCrewRows();
   const NONE = 'none';
   const groups = new Map(); // key -> {key,name,items:Map(clientId -> {ev,planned,actual,lines})}
-  const group = key => {
-    if(!groups.has(key)) groups.set(key, {key, name: key===NONE ? 'No subcontractor' : ((contractorsMaster.find(c=>c.id===key)||{}).name || ('Contractor #'+key)), items:new Map()});
+  // a group = one contractor + one PO ref (compared ignoring case and surrounding spaces); lines with no PO ref form the "no PO" group
+  const group = (key, contractorId, po) => {
+    if(!groups.has(key)) groups.set(key, {key, contractorId: contractorId||null, po: po||'', name: key===NONE ? 'No subcontractor' : ((contractorsMaster.find(c=>c.id===contractorId)||{}).name || ('Contractor #'+contractorId)), items:new Map()});
     return groups.get(key);
   };
   const byId = new Map(events.map(e=>[e.clientId, e]));
   const hasSub = new Set(crews.filter(c=>c.contractorId && byId.has(c.eventClientId)).map(c=>c.eventClientId));
   crews.forEach(c=>{
     const ev = byId.get(c.eventClientId); if(!ev) return;
-    const key = c.contractorId || NONE;
+    const po = (c.poRef || '').trim();
+    const key = c.contractorId ? `${c.contractorId}|${po.toLowerCase()}` : NONE;
     if(key===NONE && hasSub.has(ev.clientId)) return; // its lines without a contractor do not move it out of the subcontractor's view
-    const g = group(key);
+    const g = group(key, c.contractorId, po);
     const it = g.items.get(ev.clientId) || {ev, planned:0, actual:0, lines:0};
     it.planned += crewValueOf(c.quantity, c.rateBasis, c.unitRate, c.allocatedDays);
     it.actual += crewValueOf(c.actualQty, c.rateBasis, c.unitRate, c.allocatedDays);
     it.lines++; g.items.set(ev.clientId, it);
   });
-  events.forEach(ev=>{ if(!hasSub.has(ev.clientId)){ const g = group(NONE); if(!g.items.has(ev.clientId)) g.items.set(ev.clientId, {ev, planned:0, actual:0, lines:0}); } });
+  events.forEach(ev=>{ if(!hasSub.has(ev.clientId)){ const g = group(NONE, null, ''); if(!g.items.has(ev.clientId)) g.items.set(ev.clientId, {ev, planned:0, actual:0, lines:0}); } });
   const list = [...groups.values()].map(g=>{
     const items = [...g.items.values()].sort((a,b)=> (evsDay(a.ev.plannedStart)??9e9)-(evsDay(b.ev.plannedStart)??9e9) || a.ev.seqNo-b.ev.seqNo);
     return {...g, items, planned:+items.reduce((s,i)=>s+i.planned,0).toFixed(3), actual:+items.reduce((s,i)=>s+i.actual,0).toFixed(3)};
-  }).sort((a,b)=> (a.key===NONE) - (b.key===NONE) || a.name.localeCompare(b.name));
+  }).sort((a,b)=> (a.key===NONE) - (b.key===NONE) || a.name.localeCompare(b.name) || (a.po===''?0:1) - (b.po===''?0:1) || a.po.localeCompare(b.po, undefined, {numeric:true}));
+  // the PO shown with the contractor; a contractor whose lines have no PO ref only says so when it also has lines that do
+  const poGroups = new Map(); list.forEach(g=>{ if(g.contractorId) poGroups.set(g.contractorId, (poGroups.get(g.contractorId)||0)+1); });
+  list.forEach(g=>{ g.poLabel = g.key===NONE ? '' : g.po ? `PO: ${g.po}` : (poGroups.get(g.contractorId)>1 ? 'No PO ref' : ''); });
   return {groups:list, total:events.length, NONE};
 }
 function renderEventsBySub(){
@@ -5510,7 +5542,7 @@ function renderEventsBySub(){
   const avgPct = evs.length ? Math.round(evs.reduce((s,e)=>s+(e.status==='Completed'?100:Number(e.progressPct)||0),0)/evs.length) : 0;
   const ps = evs.map(e=>evsDay(e.plannedStart)).filter(d=>d!=null), pe = evs.map(e=>evsDay(e.plannedEnd)).filter(d=>d!=null);
   const mix = ['Completed','In Progress','On Hold','Delayed','Not Started'].map(st=>({st, n:cnt(st)})).filter(x=>x.n);
-  const chip = (key, name, n, val) => `<button type="button" class="evs-chip ${String(evtSubSel)===String(key)?'active':''}" data-evs="${key}"><span class="nm" title="${esc(name)}">${esc(name)}</span><span class="mt">${n} event${n===1?'':'s'}${val!=null?` · ${fmtCurrency(val)}`:''}</span></button>`;
+  const chip = (key, name, n, val, po) => `<button type="button" class="evs-chip ${String(evtSubSel)===String(key)?'active':''}" data-evs="${esc(key)}"><span class="nm" title="${esc(name+(po?' · '+po:''))}">${esc(name)}</span>${po?`<span class="po">${esc(po)}</span>`:''}<span class="mt">${n} event${n===1?'':'s'}${val!=null?` · ${fmtCurrency(val)}`:''}</span></button>`;
   const rowHTML = (it, showSubVal) => {
     const e = it.ev, p0 = evsDay(e.plannedStart), p1 = evsDay(e.plannedEnd), a0 = evsDay(e.actualStart), a1 = evsDay(e.actualEnd);
     const pct = e.status==='Completed' ? 100 : (Number(e.progressPct)||0);
@@ -5528,9 +5560,9 @@ function renderEventsBySub(){
   host.innerHTML = `
     <div class="evs-chips">
       ${chip('all', 'All subcontractors', m.total, null)}
-      ${m.groups.map(g=> chip(g.key, g.name, g.items.length, g.key===m.NONE ? null : g.planned)).join('')}
+      ${m.groups.map(g=> chip(g.key, g.name, g.items.length, g.key===m.NONE ? null : g.planned, g.poLabel)).join('')}
     </div>
-    ${!realSubs.length ? `<div class="alert-box" style="background:var(--amber-bg);border:1px solid #EBD9AE;border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:.8rem;color:#5C4A1E;"><i class="bi bi-info-circle"></i> No Crew / Labour line has a subcontractor yet. Open an event in the List view and choose a <b>Contractor</b> on its Crew / Labour lines — the event then appears here under that subcontractor.</div>` : ''}
+    ${!realSubs.length ? `<div class="alert-box" style="background:var(--amber-bg);border:1px solid #EBD9AE;border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:.8rem;color:#5C4A1E;"><i class="bi bi-info-circle"></i> No Crew / Labour line has a subcontractor yet. Open an event in the List view and choose a <b>Contractor</b> (and its <b>PO ref no.</b>) on its Crew / Labour lines — the event then appears here under that subcontractor.</div>` : ''}
     <div class="evs-kpis">
       <div class="evs-kpi"><h6>Events</h6><div class="v">${evs.length}</div><div class="evs-mix">${mix.map(x=>`<i style="width:${x.n/evs.length*100}%;background:${EVS_STATUS_COLOR[x.st]};" title="${x.st}: ${x.n}"></i>`).join('')}</div><div class="s">${mix.map(x=>`${x.n} ${x.st.toLowerCase()}`).join(' · ')||'—'}</div></div>
       <div class="evs-kpi"><h6>Planned value</h6><div class="v">${fmtCurrency(planned)}</div><div class="s">Crew / labour lines</div></div>
@@ -5540,12 +5572,12 @@ function renderEventsBySub(){
     </div>
     <div class="evs-tl"><div class="evs-tl-scroll">
       <div class="evs-axis"><div class="lbl">Event</div><div class="scale">${ticks.map(t=>`<span style="left:${pos(t)}%;">${tickLbl(t)}</span>`).join('')}</div></div>
-      ${sel.map(g=>`${evtSubSel==='all' ? `<div class="evs-group"><div class="gl">${esc(g.name)} <span style="font-weight:500;color:var(--muted);">· ${g.items.length} event${g.items.length===1?'':'s'}</span></div><div class="gm">${g.key===m.NONE?'':`Planned ${fmtCurrency(g.planned)} · Actual ${fmtCurrency(g.actual)}`}</div></div>` : ''}
+      ${sel.map(g=>`${evtSubSel==='all' ? `<div class="evs-group"><div class="gl">${esc(g.name)}${g.poLabel?` <span class="evs-po">${esc(g.poLabel)}</span>`:''} <span style="font-weight:500;color:var(--muted);">· ${g.items.length} event${g.items.length===1?'':'s'}</span></div><div class="gm">${g.key===m.NONE?'':`Planned ${fmtCurrency(g.planned)} · Actual ${fmtCurrency(g.actual)}`}</div></div>` : ''}
         ${g.items.map(it=>rowHTML(it, g.key!==m.NONE)).join('')}`).join('')}
     </div></div>
     <div class="evs-legend"><span><i style="background:#C9D3D8;"></i>Planned</span>${Object.entries(EVS_STATUS_COLOR).map(([k,c])=>`<span><i style="background:${c};"></i>Actual · ${k}</span>`).join('')}<span><i style="width:2px;height:12px;background:var(--red);opacity:.55;"></i>Today</span><span style="margin-left:auto;">Click an event to open it in the list · hover for details</span></div>
-    <div class="evs-legend" style="margin-top:4px;">Value is the cost of the subcontractor's own Crew / Labour lines (materials are not tied to a subcontractor). An event shared by two subcontractors appears under each.</div>`;
-  host.querySelectorAll('[data-evs]').forEach(b=> b.addEventListener('click', ()=>{ evtSubSel = b.dataset.evs==='all' ? 'all' : (b.dataset.evs==='none' ? 'none' : Number(b.dataset.evs)); renderEventsBySub(); }));
+    <div class="evs-legend" style="margin-top:4px;">Value is the cost of the subcontractor's own Crew / Labour lines (materials are not tied to a subcontractor). An event whose lines name two subcontractors — or two POs of one subcontractor — appears under each, with only that PO's lines counted.</div>`;
+  host.querySelectorAll('[data-evs]').forEach(b=> b.addEventListener('click', ()=>{ evtSubSel = b.dataset.evs; renderEventsBySub(); }));
   host.querySelectorAll('.evs-row').forEach(r=> r.addEventListener('click', ()=> focusEventRow(r.dataset.cid)));
 }
 function focusEventRow(clientId){
@@ -7099,6 +7131,18 @@ function crSubcontractorOptionsHTML(cr){
   return `<option value="">Select subcontractor…</option>` + legacy +
     subs.map(s=>`<option value="${s.id}" ${cr.subcontractorId===s.id?'selected':''}>${s.name}</option>`).join('');
 }
+// The activity (event) of the Sequence of Events a change request can be linked to: this project's saved events, by stage.
+function crEventOptionsHTML(cr){
+  const evs = (pfCurrentProject && pfCurrentProject.events || []).slice().sort((a,b)=> (a.seqNo||0)-(b.seqNo||0));
+  const stages = [...new Set(evs.map(e=>e.stage))];
+  return `<option value="">— Not linked to a specific activity —</option>` + stages.map(st=>
+    `<optgroup label="${esc(st)}">${evs.filter(e=>e.stage===st).map(e=>`<option value="${e.id}" ${Number(cr.eventId)===e.id?'selected':''}>${esc(`${e.seqNo!=null?e.seqNo+'. ':''}${e.eventName}`)}</option>`).join('')}</optgroup>`).join('');
+}
+// text for the card: the linked activity, or its remembered name when it has since left the Sequence of Events
+function crEventText(cr){
+  if(cr.eventId) return cr.eventLabel || ('Activity #'+cr.eventId);
+  return cr.eventLabel ? `${cr.eventLabel} (no longer in the Sequence of Events)` : '';
+}
 function crSourceLabel(cr){
   return cr.crSource==='Subcontractor' ? `Subcontractor — ${cr.subcontractorName||'—'}` : (cr.crSource||'Client');
 }
@@ -7150,6 +7194,12 @@ function crFormHTML(item){
         <div class="full">
           <label class="form-label-sm">Brief description of request *</label>
           <textarea class="form-control" id="crfDescription" rows="2">${esc(item.description||'')}</textarea>
+        </div>
+        <div class="full">
+          <label class="form-label-sm">Linked activity <span style="font-weight:400;color:var(--grey);">· from the Sequence of Events (optional)</span></label>
+          <select class="form-select" id="crfEventId">${crEventOptionsHTML(item)}</select>
+          ${!(pfCurrentProject.events||[]).length ? `<div style="font-size:.68rem;color:var(--muted);margin-top:4px;">No activities saved in the Sequence of Events yet — add and save them on that tab first.</div>` : ''}
+          ${item.eventLabel && !item.eventId ? `<div style="font-size:.68rem;color:var(--amber);margin-top:4px;">Was linked to “${esc(item.eventLabel)}”, which is no longer in the Sequence of Events. Choose another activity, or leave it empty.</div>` : ''}
         </div>
         <div>
           <label class="form-label-sm">CR Type</label>
@@ -7229,6 +7279,7 @@ function crDetailsHTML(item){
       ${crFactRow('Date Submitted', fmtDate(new Date(item.dateSubmitted)))}
       ${crFactRow('Date Required', item.dateRequired?fmtDate(new Date(item.dateRequired)):'—')}
       ${crFactRow('Priority', badge(item.priority))}
+      ${crFactRow('Linked activity', crEventText(item) ? `<i class="bi bi-diagram-3"></i> ${esc(crEventText(item))}` : '—')}
     </dl>
     ${item.reasonForChange ? `<div class="cr-card-note"><strong>Reason for Change:</strong> ${esc(item.reasonForChange)}</div>` : ''}
     ${item.assumptionsNotes ? `<div class="cr-card-note"><strong>Assumptions and Notes:</strong> ${esc(item.assumptionsNotes)}</div>` : ''}
@@ -7373,6 +7424,7 @@ function crCardHTML(item){
         <span class="cr-card-desc" title="${esc(item.description)}">${esc(item.description)}</span>
         <span class="cr-card-meta">
           <span>${esc(crSourceLabel(item))}</span>
+          ${item.eventLabel ? `<span title="Linked activity (Sequence of Events)"><i class="bi bi-diagram-3"></i> ${esc(item.eventLabel.length>34?item.eventLabel.slice(0,32)+'…':item.eventLabel)}</span>` : ''}
           <span>${esc(item.crType)}</span>
           <span>${fmtDate(new Date(item.dateSubmitted))}</span>
         </span>
@@ -7589,6 +7641,7 @@ async function saveCRDraft(){
     crType: document.getElementById('crfType').value,
     crSource,
     subcontractorId: crSource==='Subcontractor' && subVal ? Number(subVal) : null,
+    eventId: document.getElementById('crfEventId').value ? Number(document.getElementById('crfEventId').value) : null,
     submitterName: document.getElementById('crfSubmitterName').value.trim(),
     reviewedByName: document.getElementById('crfReviewedBy').value.trim(),
     ccbApprovedByName: document.getElementById('crfCcbApprovedBy').value.trim(),

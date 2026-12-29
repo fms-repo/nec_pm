@@ -6,7 +6,7 @@
 (function () {
   'use strict';
   const PC = window.ProgressCalc;
-  const S = { scope: '', period: 'Month', weeks: 3, laLimit: 40, sub: '', event: '', subs: null, subsAt: 0 };
+  const S = { wp: 'event', scope: '', period: 'Month', weeks: 3, laLimit: 40, sub: '', event: '', subs: null, subsAt: 0 };
   const COLORS = { planned: '#8A97A0', actual: '#1B7A8C', earned: '#C9A15A', good: '#2E8B57', bad: '#C94C4C' };
   const sign = v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v);
   const fd = s => (s ? fmtDate(s) : '—');
@@ -76,11 +76,13 @@
         <div style="height:340px;"><canvas id="pgScurve"></canvas></div></div>
       <div class="chart-row cols-2" style="margin-top:14px;">
         <div class="chart-card tall"><div class="chart-title">Planned vs actual by project</div><div class="chart-sub">Side by side, with the variance in points</div><canvas id="pgByProject"></canvas></div>
-        <div class="chart-card tall"><div class="chart-title">Progress by work package</div><div class="chart-sub">Each project stage (WBS level 1): planned vs actual completion today</div><canvas id="pgByStage"></canvas></div>
+        <div class="chart-card tall pg-wp"><div class="pg-wp-head"><div><div class="chart-title">Progress by work package</div><div class="chart-sub" id="pgWpSub"></div></div>
+          <span class="pg-seg" id="pgWpMode"><button type="button" data-m="event" class="${S.wp === 'event' ? 'on' : ''}">Sub tasks</button><button type="button" data-m="stage" class="${S.wp === 'stage' ? 'on' : ''}">Stages</button></span></div>
+          <div class="pg-wp-scroll"><div id="pgWpBox"><canvas id="pgByStage"></canvas></div></div></div>
       </div>
-      <div class="chart-card" style="margin-top:14px;"><div class="chart-title">Slippage waterfall</div>
-        <div class="chart-sub">Days ahead (+) or behind (−) schedule at each month end, and how much each month gained (green) or lost (red) — reconstructed from the recorded dates.</div>
-        <div style="height:300px;"><canvas id="pgWaterfall"></canvas></div></div>
+      <div class="chart-card" style="margin-top:14px;"><div class="chart-title">Work by subcontractor</div>
+        <div class="chart-sub">Share of the events (sub tasks) carried by each subcontractor, from the crew / labour lines of the Sequence of Events. Click a slice to filter the page to that subcontractor; click it again to clear. An event shared by two subcontractors counts under each.</div>
+        <div style="height:340px;"><canvas id="pgBySub"></canvas></div></div>
       <div class="section-title" style="margin-top:22px;"><i class="bi bi-binoculars"></i>Look-ahead
         <span class="pg-seg" id="pgWeeks">${[2, 3, 4].map(w => `<button type="button" data-w="${w}" class="${S.weeks === w ? 'on' : ''}">${w} weeks</button>`).join('')}</span></div>
       <div class="table-card" id="pgLook"></div>
@@ -110,7 +112,8 @@
     scurve(an);
     byProject(an);
     byStage(an);
-    waterfall(an);
+    document.querySelectorAll('#pgWpMode button').forEach(b => b.addEventListener('click', () => { S.wp = b.dataset.m; document.querySelectorAll('#pgWpMode button').forEach(x => x.classList.toggle('on', x === b)); byStage(an); }));
+    bySub(an, ev, id => { S.sub = S.sub === String(id) ? '' : String(id); draw(list); });
     look(an);
     document.querySelectorAll('#pgWeeks button').forEach(b => b.addEventListener('click', () => { S.weeks = +b.dataset.w; document.querySelectorAll('#pgWeeks button').forEach(x => x.classList.toggle('on', x === b)); look(an); }));
     table(an);
@@ -150,7 +153,31 @@
       { label: 'Actual %', data: rows.map(r => r.actual), backgroundColor: COLORS.actual, borderRadius: 4 }],
     { horizontal: true, chartOpts: { scales: { x: { min: 0, max: 100, ticks: { callback: v => v + '%' } }, y: { ticks: { font: { size: 9 } } } }, maintainAspectRatio: false }, onClick: (i) => { const r = rows[i]; if (r) openProjectModal(r.id); } });
   }
+  // Sub-task view: one pair of bars per event (the sub task of a stage), grouped by project and stage in Sequence-of-Events order.
+  function bySubTask(an) {
+    const stageIx = s => { const i = STAGES.indexOf(s); return i < 0 ? 99 : i; }, many = an.rows.length > 1;
+    const rows = PC.measurement(an).filter(m => m.planned != null || m.actual > 0)
+      .sort((a, b) => a.projectId - b.projectId || stageIx(a.stage) - stageIx(b.stage) || (a.seq || 0) - (b.seq || 0));
+    document.getElementById('pgWpSub').textContent = `Each sub task (event) of the project stages, in Sequence of Events order: planned vs actual completion today${rows.length ? ` · ${rows.length} sub task${rows.length === 1 ? '' : 's'}` : ''}`;
+    const box = document.getElementById('pgWpBox');
+    if (!rows.length) { destroyChart('pgByStage'); box.style.height = '120px'; box.innerHTML = '<div class="empty-state">No scheduled sub tasks yet.</div>'; return; }
+    if (!document.getElementById('pgByStage')) box.innerHTML = '<canvas id="pgByStage"></canvas>';
+    box.style.height = Math.max(300, rows.length * 34 + 70) + 'px';
+    const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+    makeBar('pgByStage', rows.map(m => `${many ? m.code + ' · ' : ''}${m.seq != null ? m.seq + '. ' : ''}${cut(m.task, 44)}`), [
+      { label: 'Planned %', data: rows.map(m => m.planned), backgroundColor: COLORS.planned, borderRadius: 3 },
+      { label: 'Actual %', data: rows.map(m => m.actual), backgroundColor: COLORS.actual, borderRadius: 3 }],
+    { horizontal: true, chartOpts: { maintainAspectRatio: false, scales: { x: { min: 0, max: 100, ticks: { callback: v => v + '%' } }, y: { ticks: { font: { size: 9 }, autoSkip: false } } },
+      plugins: { legend: { position: 'top', labels: { boxWidth: 10 } }, tooltip: { callbacks: { title: items => rows[items[0].dataIndex].task,
+        afterTitle: items => { const m = rows[items[0].dataIndex]; return `${many ? m.project + ' · ' : ''}${m.stage}`; },
+        afterBody: items => { const m = rows[items[0].dataIndex]; return [`${m.status}${m.owner ? ' · ' + m.owner : ''}`, `${fd(m.plannedStart)} – ${fd(m.plannedEnd)}`, m.daysLate ? `${m.daysLate} day${m.daysLate === 1 ? '' : 's'} late` : ''].filter(Boolean); } } } } },
+    onClick: i => { const m = rows[i]; if (m) openProjectModal(m.projectId); } });
+  }
   function byStage(an) {
+    if (S.wp === 'event') return bySubTask(an);
+    document.getElementById('pgWpSub').textContent = 'Each project stage (WBS level 1): planned vs actual completion today';
+    const box = document.getElementById('pgWpBox'); box.style.height = '340px';
+    if (!document.getElementById('pgByStage')) box.innerHTML = '<canvas id="pgByStage"></canvas>';
     const wp = PC.workPackages(an, STAGES);
     makeBar('pgByStage', wp.map(w => w.stage), [
       { label: 'Planned %', data: wp.map(w => w.planned), backgroundColor: COLORS.planned, borderRadius: 4 },
@@ -158,14 +185,29 @@
     { chartOpts: { scales: { y: { min: 0, max: 100, ticks: { callback: v => v + '%' } }, x: { ticks: { font: { size: 9 }, maxRotation: 40, autoSkip: false } } }, maintainAspectRatio: false,
       plugins: { legend: { position: 'bottom', labels: { boxWidth: 10 } }, tooltip: { callbacks: { afterBody: items => { const w = wp[items[0].dataIndex]; return `${w.done} of ${w.tasks} tasks done${w.overdue ? ' · ' + w.overdue + ' overdue' : ''}`; } } } } } });
   }
-  function waterfall(an) {
-    const w = PC.slippage(an, 6), s = w.steps, mon = d => new Date(d + 'T00:00:00Z').toLocaleString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' });
-    const labels = ['Opening ' + mon(s[0].asAt)], data = [[0, s[0].sv]], colors = ['#8A97A0'];
-    for (let i = 1; i < s.length; i++) { labels.push(i === s.length - 1 ? 'To date' : mon(s[i].asAt)); data.push([s[i - 1].sv, s[i].sv]); colors.push(s[i].change >= 0 ? COLORS.good : COLORS.bad); }
-    labels.push('Now'); data.push([0, w.closing]); colors.push(w.closing >= 0 ? COLORS.actual : '#0F4C5C');
-    makeBar('pgWaterfall', labels, [{ label: 'Days', data, backgroundColor: colors, borderRadius: 3 }], { chartOpts: { maintainAspectRatio: false,
-      scales: { y: { title: { display: true, text: 'days ahead (+) / behind (−)' }, grid: { display: true } }, x: { grid: { display: false } } },
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: ctx => { const i = ctx.dataIndex; if (i === 0 || i === labels.length - 1) return `${daysText(ctx.raw[1])}`; const ch = s[i].change; return `${ch >= 0 ? 'Gained' : 'Lost'} ${Math.abs(ch)} day${Math.abs(ch) === 1 ? '' : 's'} → ${daysText(s[i].sv)}`; } } } } } });
+  // Pie: how the events are shared out between subcontractors, with each one's own planned vs actual progress in the tooltip
+  const SUB_COLORS = ['#1B7A8C', '#C9A15A', '#2E8B57', '#C94C4C', '#7B6CC4', '#E8772E', '#4A90B8', '#A0527C', '#6B8E23', '#0F4C5C', '#D4A017', '#5F6B73'];
+  function bySub(an, ev, pick) {
+    const groups = new Map(), NONE = 0;
+    const add = (id, name, e) => { if (!groups.has(id)) groups.set(id, { id, name, events: [] }); groups.get(id).events.push(e); };
+    ev.forEach(e => { const s = S.subs[e.id]; if (s && s.length) s.forEach(x => add(Number(x[0]), x[1], e)); else add(NONE, 'No subcontractor assigned', e); });
+    const box = document.getElementById('pgBySub').parentNode;
+    if (!groups.size) { destroyChart('pgBySub'); box.innerHTML = '<div class="empty-state">No events to show.</div>'; return; }
+    const list = [...groups.values()].sort((a, b) => (a.id === NONE) - (b.id === NONE) || b.events.length - a.events.length || a.name.localeCompare(b.name));
+    // each subcontractor is measured as one pseudo-project made of its events (same method as the report)
+    const key = g => 'sub:' + g.id, per = periodIso();
+    const sa = PC.analyse(list.map(g => ({ id: key(g), code: '', name: g.name, businessUnit: '', status: '', endDate: null, approvedBudget: 0 })), list.flatMap(g => g.events.map(e => ({ ...e, projectId: key(g) }))), { from: per.from, to: per.to });
+    const by = new Map(sa.rows.map(r => [r.id, r])), total = list.reduce((t, g) => t + g.events.length, 0);
+    destroyChart('pgBySub');
+    charts.pgBySub = new Chart(document.getElementById('pgBySub'), { type: 'pie',
+      data: { labels: list.map(g => g.name), datasets: [{ data: list.map(g => g.events.length), backgroundColor: list.map((g, i) => (g.id === NONE ? '#B8C2C8' : SUB_COLORS[i % SUB_COLORS.length])), borderColor: '#fff', borderWidth: 2 }] },
+      options: { maintainAspectRatio: false,
+        plugins: { legend: { position: 'right', labels: { boxWidth: 12, font: { size: 11 }, generateLabels: ch => ch.data.labels.map((l, i) => ({ text: `${l.length > 38 ? l.slice(0, 36) + '…' : l}  (${list[i].events.length})`, fillStyle: ch.data.datasets[0].backgroundColor[i], strokeStyle: '#fff', lineWidth: 1, index: i })) },
+            onClick: (e, item) => pick(list[item.index].id) },
+          tooltip: { callbacks: { label: c => { const g = list[c.dataIndex]; return `${g.name}: ${g.events.length} event${g.events.length === 1 ? '' : 's'} (${Math.round(g.events.length / total * 100)}%)`; },
+            afterLabel: c => { const g = list[c.dataIndex], r = by.get(key(g)); if (!r) return ''; return [`${r.done} of ${r.tasks} completed${r.overdue ? ' · ' + r.overdue + ' overdue' : ''}`, r.measurable ? `Planned ${r.planned}% · Actual ${r.actual}% (${sign(r.variance)} pts)` : 'no scheduled events'].join('\n').split('\n'); } } } },
+        onClick: (e, els) => { if (els.length) pick(list[els[0].index].id); },
+        onHover: (e, els) => { if (e.native) e.native.target.style.cursor = els.length ? 'pointer' : 'default'; } } });
   }
 
   function look(an) {

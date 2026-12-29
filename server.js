@@ -1259,6 +1259,8 @@ const insertProjectGovernorateStmt = db.prepare(`INSERT INTO project_governorate
 // sanitizeXRows() helpers use (the contractor_id FK itself is the backstop against garbage).
 // Generic numeric-id-array sanitizer, shared by any many-to-many project link (subcontractors,
 // locations, ...): dedupes and drops anything that isn't a truthy number.
+// how a linked activity is named on a change request, e.g. 5. Single Phase Meter Replacement
+const eventLabel = e => `${e.seq_no != null ? e.seq_no + '. ' : ''}${e.event_name}`;
 function sanitizeIdList(ids) {
   if (!Array.isArray(ids)) return [];
   const seen = new Set();
@@ -1288,6 +1290,8 @@ async function syncProjectChildren(projectId, sanitizedMaterials, sanitizedCrews
         created_by: old ? old.created_by : (actor || null), created_at: old ? old.created_at : null });
     }
   };
+  // Change requests linked to an activity: remember the links, because the events are about to get new ids (re-pointed below).
+  const crLinks = await db.prepare('SELECT id, event_id, event_label FROM change_requests WHERE project_id = ? AND event_id IS NOT NULL').all(projectId);
   await db.prepare('DELETE FROM project_materials WHERE project_id = ?').run(projectId);
   await db.prepare('DELETE FROM project_crews WHERE project_id = ?').run(projectId);
   await db.prepare('DELETE FROM project_events WHERE project_id = ?').run(projectId);
@@ -1299,7 +1303,14 @@ async function syncProjectChildren(projectId, sanitizedMaterials, sanitizedCrews
     const { client_id, ...eventFields } = e;
     const info = await insertEventStmt.run({ project_id: projectId, ...eventFields });
     if (client_id != null) eventByClientId[client_id] = { id: info.lastInsertRowid, stage: eventFields.stage };
+    // the form names an existing event by its old id (clientId = String(old id)); a link to it follows the event to its new id and label
+    for (const l of crLinks) if (client_id != null && String(l.event_id) === String(client_id)) {
+      await db.prepare('UPDATE change_requests SET event_id = ?, event_label = ? WHERE id = ?').run(info.lastInsertRowid, eventLabel(eventFields), l.id);
+      l.done = true;
+    }
   }
+  // a link whose event is gone from the Sequence of Events keeps its label only
+  for (const l of crLinks) if (!l.done) await db.prepare('UPDATE change_requests SET event_id = NULL WHERE id = ?').run(l.id);
 
   for (const m of sanitizedMaterials) {
     const { client_event_id, entries, ...materialFields } = m;
@@ -3221,6 +3232,17 @@ async function crSourceFields(b, existing) {
   return { crSource, subcontractorId };
 }
 
+// The activity (event) a change request is linked to: must belong to the same project. Returns { eventId, eventLabel } or an error text.
+// Not sent (undefined) = keep what it has; empty / null = remove the link.
+async function crEventFields(b, projectId, existing) {
+  if (b.eventId === undefined) return { eventId: existing ? existing.event_id || null : null, eventLabel: existing ? existing.event_label || null : null };
+  const id = Number(b.eventId) || null;
+  if (!id) return { eventId: null, eventLabel: null };
+  const ev = await db.prepare('SELECT id, seq_no, event_name FROM project_events WHERE id = ? AND project_id = ?').get(id, projectId);
+  if (!ev) return 'The linked activity was not found in this project Sequence of Events (save the project first if it was just added)';
+  return { eventId: ev.id, eventLabel: eventLabel(ev) };
+}
+
 function crStatus(row) {
   if (row.latest_decision) return row.latest_decision;
   if (row.analysis_count > 0) return 'Under Analysis';
@@ -3236,6 +3258,8 @@ function serializeChangeRequest(row) {
     crSource: row.cr_source || 'Client',
     subcontractorId: row.subcontractor_id || null,
     subcontractorName: row.subcontractor_name || null,
+    eventId: row.event_id || null,
+    eventLabel: row.event_label || null,
     submitterName: row.submitter_name,
     reviewedByName: row.reviewed_by_name,
     ccbApprovedByName: row.ccb_approved_by_name,
@@ -3324,13 +3348,15 @@ app.post('/api/projects/:id/change-requests', async (req, res) => {
   if (!VALID_CR_PRIORITIES.includes(b.priority)) return badRequest(res, `priority must be one of: ${VALID_CR_PRIORITIES.join(', ')}`);
   const source = await crSourceFields(b);
   if (typeof source === 'string') return badRequest(res, source);
+  const linked = await crEventFields(b, project.id, null);
+  if (typeof linked === 'string') return badRequest(res, linked);
   const newId = await db.transaction(async () => {
     await db.lock('change-request-number');
     const info = await db.prepare(`INSERT INTO change_requests
-        (project_id, cr_code, cr_type, cr_source, subcontractor_id, submitter_name, reviewed_by_name, ccb_approved_by_name,
+        (project_id, cr_code, cr_type, cr_source, subcontractor_id, event_id, event_label, submitter_name, reviewed_by_name, ccb_approved_by_name,
          description, date_submitted, date_required, priority, reason_for_change, assumptions_notes, comments)
-        VALUES (?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(project.id, b.crType, source.crSource, source.subcontractorId, b.submitterName || null, b.reviewedByName || null,
+        VALUES (?, 'PENDING', ${Array(15).fill('?').join(', ')})`)
+      .run(project.id, b.crType, source.crSource, source.subcontractorId, linked.eventId, linked.eventLabel, b.submitterName || null, b.reviewedByName || null,
            b.ccbApprovedByName || null, b.description.trim(),
            b.dateSubmitted || isoToday(), b.dateRequired || null,
            b.priority, b.reasonForChange || null, b.assumptionsNotes || null, b.comments || null);
@@ -3351,12 +3377,14 @@ app.put('/api/change-requests/:id', async (req, res) => {
   if (!VALID_CR_PRIORITIES.includes(b.priority)) return badRequest(res, `priority must be one of: ${VALID_CR_PRIORITIES.join(', ')}`);
   const source = await crSourceFields(b, existing);
   if (typeof source === 'string') return badRequest(res, source);
+  const linked = await crEventFields(b, existing.project_id, existing);
+  if (typeof linked === 'string') return badRequest(res, linked);
   await db.prepare(`UPDATE change_requests SET
-      cr_type = ?, cr_source = ?, subcontractor_id = ?, submitter_name = ?, reviewed_by_name = ?, ccb_approved_by_name = ?,
+      cr_type = ?, cr_source = ?, subcontractor_id = ?, event_id = ?, event_label = ?, submitter_name = ?, reviewed_by_name = ?, ccb_approved_by_name = ?,
       description = ?, date_submitted = ?, date_required = ?,
       priority = ?, reason_for_change = ?, assumptions_notes = ?, comments = ?, updated_at = utc_now_text()
     WHERE id = ?`)
-    .run(b.crType, source.crSource, source.subcontractorId, b.submitterName || null, b.reviewedByName || null, b.ccbApprovedByName || null,
+    .run(b.crType, source.crSource, source.subcontractorId, linked.eventId, linked.eventLabel, b.submitterName || null, b.reviewedByName || null, b.ccbApprovedByName || null,
          b.description.trim(), b.dateSubmitted || existing.date_submitted,
          b.dateRequired || null, b.priority, b.reasonForChange || null, b.assumptionsNotes || null,
          b.comments || null, req.params.id);
